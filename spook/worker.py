@@ -13,7 +13,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from . import activity, herdr, missions
+from . import activity, herdr, missions, notes, tags
 from .analyze import update_agent_record, update_graph
 from .paths import file_lock, load_config, log, read_json, state_dir, write_json
 from .transcript import digest_lines, find_transcript, read_new
@@ -394,6 +394,55 @@ def release_status(task_id: str, mission: str) -> bool:
         return True
 
 
+def load_dismissed(mission: str | None = None) -> dict[str, dict]:
+    """alert id -> {"alert": snapshot, "at"}: alerts the human dismissed."""
+    return read_json(_md(mission) / "dismissed_alerts.json", {})
+
+
+def _ensure_alert_ids(alerts: list[dict], taken: set[str]) -> None:
+    """Give alerts without an id (or with a duplicate one) a fresh L<n> id, in place."""
+    nums = [int(x[1:]) for x in taken | {a.get("id", "") for a in alerts} if x[:1] == "L" and x[1:].isdigit()]
+    n = max(nums, default=0)
+    seen = set()
+    for a in alerts:
+        if not a.get("id") or a["id"] in seen:
+            n += 1
+            a["id"] = f"L{n}"
+        seen.add(a["id"])
+
+
+def dismiss_alert(index: int, text: str, mission: str | None = None) -> str | None:
+    """Dismiss the alert at this position (checked against its text, in case the graph
+    changed). Returns its id."""
+    d = _md(mission)
+    with file_lock(d / "graph.lock"):
+        g = read_json(d / "graph.json", {})
+        alerts = g.get("alerts", [])
+        if index >= len(alerts) or alerts[index].get("text") != text:
+            return None
+        dis = load_dismissed(mission)
+        _ensure_alert_ids(alerts, set(dis))
+        a = alerts.pop(index)
+        dis[a["id"]] = {"alert": a, "at": time.time()}
+        write_json(d / "dismissed_alerts.json", dis)
+        write_json(d / "graph.json", g)
+        return a["id"]
+
+
+def restore_alert(alert_id: str, mission: str | None = None) -> bool:
+    d = _md(mission)
+    with file_lock(d / "graph.lock"):
+        dis = load_dismissed(mission)
+        e = dis.pop(alert_id, None)
+        if not e:
+            return False
+        g = read_json(d / "graph.json", {})
+        g.setdefault("alerts", []).append(e["alert"])
+        write_json(d / "graph.json", g)
+        write_json(d / "dismissed_alerts.json", dis)
+        return True
+
+
 def board_panes() -> set[str]:
     return set(read_json(state_dir() / "board_panes.json", {}))
 
@@ -530,6 +579,8 @@ def _fingerprint(records: list[dict], mission: str) -> str:
     info = missions.info(mission)
     key = [(r["session_id"], r.get("updated_at"), r.get("gone")) for r in records]
     key += [sorted(missions.members(mission)), info.get("scope", "")]
+    # The human's notes and tags feed the graph, so changing them warrants a rebuild.
+    key += [notes.load(mission), tags.load(mission)]
     return hashlib.sha1(json.dumps(key, sort_keys=True).encode()).hexdigest()
 
 
@@ -597,9 +648,14 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
     edits_in = [{"id": tid, **{f: e["value"] for f, e in fields.items()},
                  "set_by": sorted({e.get("by") or "the human" for e in fields.values()})}
                 for tid, fields in load_edits(mid).items() if tid not in reserved]
+    dismissed_in = [{"id": aid, "text": e["alert"]["text"]} for aid, e in load_dismissed(mid).items()]
+    notes_in = [{"task": tid, "at": time.strftime("%Y-%m-%d %H:%M", time.localtime(n["at"])), "text": n["text"]}
+                for tid, ns in notes.load(mid).items() for n in ns]
+    tags_in = {tid: ts for tid, ts in tags.load(mid).items() if ts}
     started = time.time()
     graph = update_graph(agents_in, previous, trashed, overrides, info.get("scope", ""), reserved,
-                         f"[{info['name']}] task graph from {len(records)} agents", added_in, edits_in)
+                         f"[{info['name']}] task graph from {len(records)} agents", added_in, edits_in,
+                         dismissed_in, notes_in, tags_in)
     graph.update(fingerprint=fp, updated_at=time.time())
     with file_lock(d / "graph.lock"):
         # The model call takes a while; apply trash/restore done meanwhile.
@@ -649,6 +705,10 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
             t["depends_on"] = list(dict.fromkeys(a.get("depends_on", []) + t.get("depends_on", [])))
         # Fields set with `spook task update` win too.
         _apply_edits(kept, graph, load_edits(mid))
+        # Dismissed alerts stay dismissed (including ones dismissed while the model ran).
+        dis = load_dismissed(mid)
+        graph["alerts"] = [a for a in graph.get("alerts", []) if a.get("id") not in dis]
+        _ensure_alert_ids(graph["alerts"], set(dis))
         # Closed agents own nothing: their tasks go to the workspace's original agent.
         _record_takeovers(mid, _take_over([t for t in kept if not t.get("departed")], records))
         # The human's status decisions win; the model flags conflicts as alerts instead.

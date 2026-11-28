@@ -21,7 +21,8 @@ from textual.widgets import (
 from . import activity, herdr, launch, messages, missions, notes, tags
 from .paths import read_json, state_dir, write_json
 from .worker import (
-    delete_forever, live_agents, load_added, load_edits, load_overrides, load_takeovers, load_trash, mission_records, restore_task,
+    delete_forever, dismiss_alert, live_agents, load_added, load_dismissed, load_edits, load_overrides,
+    load_takeovers, restore_alert, load_trash, mission_records, restore_task,
     toggle_done, trash_task,
 )
 
@@ -259,7 +260,7 @@ class LaunchAgent(ModalScreen[dict | None]):
 
 
 class NotesEditor(ModalScreen[None]):
-    """Private notes on one task. Agents see them via briefs; the models never do."""
+    """Notes on one task. The graph model uses them; agents see them via briefs."""
 
     BINDINGS = [Binding("escape", "close", "Close"), Binding("delete,backspace", "delete_note", "Delete note")]
     DEFAULT_CSS = """
@@ -277,11 +278,16 @@ class NotesEditor(ModalScreen[None]):
     def __init__(self, task: dict) -> None:
         super().__init__()
         self.task_ = task
+        self.changed = False  # Notes and tags feed the analysis: rebuild when the editor closes.
+
+    def on_unmount(self) -> None:
+        if self.changed:
+            _trigger_sync()
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="notes_box"):
             yield Static(f"Notes on {self.task_['id']}: {self.task_['title']}", id="notes_title")
-            yield Static("Private: never sent to spook's models. Agents get them through the task brief "
+            yield Static("Used by the analysis (rebuilds when you close this). Agents get them through the task brief "
                          "(when started with a, or when g finds notes they haven't seen).", classes="muted")
             yield Label("Notes (select one and press delete to remove it)")
             yield OptionList(id="note_list")
@@ -314,6 +320,7 @@ class NotesEditor(ModalScreen[None]):
         box = self.query_one("#note_text", TextArea)
         if box.text.strip():
             notes.add(self.task_["id"], box.text)
+            self.changed = True
             box.clear()
             self._reload()
             self.app.notify(f"Note added to {self.task_['id']}")
@@ -323,6 +330,7 @@ class NotesEditor(ModalScreen[None]):
         if self.focused is not ol or ol.highlighted is None or not self.items:
             return
         notes.delete(self.task_["id"], self.items[ol.highlighted]["id"])
+        self.changed = True
         self._reload()
 
     def action_close(self) -> None:
@@ -346,12 +354,17 @@ class TagEditor(ModalScreen[None]):
     def __init__(self, task: dict) -> None:
         super().__init__()
         self.task_ = task
+        self.changed = False  # Notes and tags feed the analysis: rebuild when the editor closes.
+
+    def on_unmount(self) -> None:
+        if self.changed:
+            _trigger_sync()
         self.sugg: list[str] = []
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="tags_box"):
             yield Static(f"Tags on {self.task_['id']}: {self.task_['title']}", id="tags_title")
-            yield Static("Private, like notes: never sent to spook's models.", classes="muted")
+            yield Static("Your labels for sorting and filtering. The analysis sees them as labels only.", classes="muted")
             yield Label("On this task (↑, then delete to remove)")
             yield OptionList(id="tag_list")
             yield Label("Add a tag (one word; enter adds, ↓ picks an existing one)")
@@ -410,6 +423,7 @@ class TagEditor(ModalScreen[None]):
         if not tag:
             self.app.notify("A tag is one word: letters, digits, - _ or .", severity="warning")
             return
+        self.changed = True
         box.value = ""
         self._reload()
         box.focus()
@@ -427,6 +441,7 @@ class TagEditor(ModalScreen[None]):
         if self.focused is not ol or ol.highlighted is None or not self.items:
             return
         tags.remove(self.task_["id"], self.items[ol.highlighted])
+        self.changed = True
         self._reload()
 
     def action_close(self) -> None:
@@ -588,10 +603,12 @@ class Board(App):
              "offers to start one."),
             ("a", "Start agent", "Start a new Claude agent for the task. Confirm first; the prompt is typed, not sent."),
             ("c", "Done / reopen", "Mark the task done by hand, or reopen a done task. Again to undo. Your call wins over the model."),
-            ("n", "Notes", "Add or delete private notes on the task, for agents working on it. "
-             "Never sent to spook's models."),
+            ("c / t on an alert", "Dismiss", "Set the alert aside. It moves to 'Dismissed' under Alerts, and the "
+             "model is told not to raise it again unless something new happens. u on a dismissed one restores it."),
+            ("n", "Notes", "Add or delete notes on the task. The analysis uses them on the next "
+             "rebuild, and agents working on the task get them (a, g)."),
             ("#", "Tags", "Add your own one-word tags to the task. Existing tags are suggested as you type "
-             "(↓ to pick one); ↑ to the task's tags, then delete removes one. Private, like notes."),
+             "(↓ to pick one); ↑ to the task's tags, then delete removes one. The analysis sees them as labels only."),
             ("f", "Filter", "Show only the tasks with one of your tags (or untagged ones). "
              "The status line shows the filter; f again to change or clear it."),
             ("x", "Hide", "Hide a completed task from the board (display only)."),
@@ -767,7 +784,8 @@ class Board(App):
         sig = self._mtimes([d / "missions.json", md / "graph.json", md / "agents.json", md / "trash.json",
                             md / "status_overrides.json", md / "task_notes.json", md / "hidden_tasks.json",
                             md / "added_tasks.json", md / "task_edits.json",
-                            md / "task_tags.json", md / "messages.json", md / "takeovers.json"])
+                            md / "task_tags.json", md / "messages.json", md / "takeovers.json",
+                            md / "dismissed_alerts.json"])
         if sig != self._sig:
             self._sig = sig
             self.graph = read_json(md / "graph.json", {})
@@ -775,6 +793,7 @@ class Board(App):
             self.added = load_added()
             self.edits = load_edits()
             self.takeovers = load_takeovers()
+            self.dismissed = load_dismissed()
             self.task_tags = tags.load()
             self.all_msgs = messages.load()
             self.inbox = [m for m in self.all_msgs if not m.get("delivered_at")]
@@ -936,12 +955,17 @@ class Board(App):
             shown = {t["id"] for t in tasks}
             alerts = [(i, a) for i, a in alerts if shown & set(a.get("task_ids", []))]
 
-        if alerts:
+        dismissed = getattr(self, "dismissed", {})
+        if alerts or dismissed:
             an = tree.root.add(Text(f"Alerts ({len(alerts)})", style="bold yellow"), data=("alerts", None), expand=True)
             order = {"critical": 0, "warn": 1, "info": 2}
             for i, a in sorted(alerts, key=lambda x: order.get(x[1]["severity"], 3)):
                 icon, style = SEV.get(a["severity"], ("?", ""))
                 an.add_leaf(Text.assemble((f"{icon} ", style), a["text"]), data=("alert", i))
+            if dismissed:
+                dn = an.add(Text(f"Dismissed ({len(dismissed)})", style="grey50 italic"), data=("dismissed", None))
+                for aid, e in sorted(dismissed.items(), key=lambda kv: -kv[1]["at"]):
+                    dn.add_leaf(Text(f"✕ {e['alert']['text']}", style="grey50"), data=("dalert", aid))
 
         concerns = {c["id"]: c for c in g.get("concerns", [])}
         departed = [t for t in tasks if t.get("departed")]
@@ -1173,6 +1197,15 @@ class Board(App):
         by_id = {t["id"]: t for t in g.get("tasks", [])}
         if kind == "task":
             md.update(self._task_md(by_id[key], by_id))
+        elif kind == "dalert":
+            e = getattr(self, "dismissed", {}).get(key)
+            if e:
+                a = e["alert"]
+                md.update("\n".join([f"## Dismissed ({a.get('severity', '')})", a["text"], "",
+                                      f"_Dismissed {_ago(e['at'])}. The model is told not to raise it again unless "
+                                      "something new happens. u: restore it_"]))
+        elif kind == "dismissed":
+            md.update("## Dismissed alerts\n\nAlerts you dismissed with c or t. u on one restores it.")
         elif kind == "alert":
             a = g["alerts"][key]
             lines = [f"## {a['severity'].upper()}", a["text"], ""]
@@ -1181,6 +1214,7 @@ class Board(App):
             for tid in a.get("task_ids", []):
                 if tid in by_id:
                     lines.append(f"- **{tid}**: {by_id[tid]['title']} ({by_id[tid]['status']})")
+            lines += ["", "_c or t: dismiss this alert · g: jump to a related agent_"]
             md.update("\n".join(lines))
         elif kind == "owner":
             ts = [t for t in g.get("tasks", []) if (key in t.get("owners", []) if key else not t.get("owners"))]
@@ -1242,7 +1276,7 @@ class Board(App):
             out += ["", "### Blocks"] + [f"- **{b['id']}**: {b['title']} ({b['status']})" for b in blocks]
         mine = getattr(self, "task_notes", {}).get(t["id"], [])
         if mine:
-            out += ["", "### Your notes (private)"]
+            out += ["", "### Your notes"]
             out += [f"- {time.strftime('%m-%d %H:%M', time.localtime(n['at']))}: {n['text']}" for n in mine]
         ov = getattr(self, "overrides", {}).get(t["id"])
         if ov:
@@ -1465,8 +1499,23 @@ class Board(App):
             "Delete Mission",
         ), done)
 
+    def _dismiss_selected_alert(self) -> bool:
+        """c or t on an alert: dismiss it. True if the cursor was on an alert."""
+        key = self._current_key()
+        if not key or key[0] != "alert":
+            return False
+        a = self.graph.get("alerts", [])[key[1]] if key[1] < len(self.graph.get("alerts", [])) else None
+        self.query_one(Tree).action_cursor_down()  # Land on a neighbour after it's gone.
+        aid = dismiss_alert(key[1], a["text"]) if a else None
+        self.notify(f"Alert dismissed (u restores it from 'Dismissed')" if aid
+                    else "The alerts just changed; try again", severity="information" if aid else "warning")
+        self.poll()
+        return True
+
     def action_close_task(self) -> None:
         if self.query_one(TabbedContent).active != "tab_tasks":
+            return
+        if self._dismiss_selected_alert():
             return
         key = self._current_key()
         if not key or key[0] != "task":
@@ -1554,6 +1603,8 @@ class Board(App):
             return
         if self.query_one(TabbedContent).active != "tab_tasks":
             return
+        if self._dismiss_selected_alert():
+            return
         key = self._current_key()
         if not key or key[0] != "task":
             self.notify("Select a task first", severity="warning")
@@ -1564,6 +1615,12 @@ class Board(App):
         self.poll()
 
     def action_restore_task(self) -> None:
+        key = self._current_key() if self.query_one(TabbedContent).active == "tab_tasks" else None
+        if key and key[0] == "dalert":
+            if restore_alert(key[1]):
+                self.notify("Alert restored")
+                self.poll()
+            return
         tid = self._trash_cursor()
         if tid and restore_task(tid):
             self.notify(f"{tid} restored to the board")

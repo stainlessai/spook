@@ -1,4 +1,6 @@
-"""The human's tags on tasks: single words, private like notes (never sent to the models).
+"""The human's tags on tasks: single words for sorting and filtering.
+
+The graph model sees them as organizing labels only, a weak hint at most.
 
 Stored per Mission (task ids are per Mission); suggestions come from every Mission so
 the same tags get reused.

@@ -108,15 +108,15 @@ herdr server reload-config
 | `r` | Re-analyze every agent on a Mission now |
 | `g` | Jump to the agent behind the selected task or row, typing (not sending) a prompt that points it at the task (on an unowned task, offers to start one) |
 | `a` | Start an agent for the selected task |
-| `c` | Mark the selected task done by hand, or reopen a done task (again to undo) |
-| `n` | Add or delete private notes on the selected task |
+| `c` | Mark the selected task done by hand, or reopen a done task (again to undo). On an alert: dismiss it |
+| `n` | Add or delete notes on the selected task |
 | `s` | Cycle the task sort: by concern; by status (blocked, unowned, in progress, waiting on dependencies, open, done, dropped); as a dependency tree (each task with the tasks it depends on beneath it); by your tags (a task with several tags shows under each, untagged ones last); or by owner agent (a task with several owners shows under each, unowned ones last) |
 | `#` | Tag the task: one-word tags of your own, with existing tags suggested as you type |
 | `f` | Show only the tasks with one of your tags, or untagged ones (`f` again to change or clear) |
 | `x` | Hide the selected completed task (on a hidden one: unhide it) |
 | `d` | Show or hide hidden tasks |
 | `t` | Move the selected task to the Trash tab (on the Messages tab: discard the message) |
-| `u` | Trash tab: restore the selected task to the board |
+| `u` | Trash tab: restore the selected task to the board. On a dismissed alert: restore it |
 | `X` | Trash tab: delete the selected task permanently (asks first) |
 
 All commands, with short descriptions, are in the **Help** tab (`?` opens
@@ -163,6 +163,19 @@ Upgrading from 1.0: the first run moves your existing board into a Mission
 called "Default". It adds the agents from the workspaces you were tracking,
 and keeps all your data.
 
+### Dismissing alerts
+
+Press `c` (or `t`) on an alert to dismiss it. It moves to a collapsed
+**Dismissed** group under Alerts, and from then on:
+
+- Alerts have stable ids (L1, L2, ...). The model reuses an alert's id for
+  the same issue, and spook drops dismissed ids after every rebuild.
+- The model gets the list of dismissed alerts and is told not to raise them
+  again under another id, unless something materially new has happened (then
+  it writes a new alert saying what changed).
+
+Press `u` on a dismissed alert to bring it back.
+
 ### When an agent closes
 
 When an agent's pane closes (or its tab or workspace, or Claude exits), spook
@@ -193,11 +206,17 @@ the status alone. Only you change it back.
 Agents can do the same with `spook task done ID` and `spook task reopen ID`
 (see below). Those tasks show the agent's id, e.g. "(A4)", instead of "(you)".
 
-### Notes for agents
+### Notes
 
-Press `n` on a task to add private notes, e.g. "use the staging bucket, not
-prod". Notes are never sent to spook's analysis models. They reach agents
-working on the task:
+Press `n` on a task to comment on it, e.g. "use the staging bucket, not
+prod" or "blocked until the vendor replies". Notes are for the analysis and
+for the agents:
+
+- **The analysis:** adding or deleting a note starts a rebuild when you close
+  the notes popup. The graph model treats your notes as authoritative context
+  for that task's status, owners, dependencies, detail and alerts, and raises
+  an alert when an agent's work contradicts one. Notes don't override trash,
+  statuses set with `c`, or tasks and fields set explicitly.
 
 - **Starting an agent with `a`:** the brief includes a "Notes from the human"
   section.
@@ -208,6 +227,9 @@ working on the task:
   Pressing `g` again before the agent has taken a turn doesn't type it twice.
   On the Agents tab, `g` only types a prompt when there are unseen notes.
 
+Note text goes to the graph model, which writes the task details, so a note's
+wording can show up there.
+
 Known gap: switching to an agent's tab yourself doesn't deliver notes. Use `g`.
 
 ### Tags
@@ -217,7 +239,8 @@ Press `#` on a task to tag it with single words of your own, like `urgent` or
 first, from every Mission); press ↓ and enter to reuse one. Typing a tag that
 exists with different capitals reuses it as is. Press ↑ to reach the task's
 tags and delete to remove one. Tags show after the task's title and in its
-details. Like notes, they're private: never sent to spook's models.
+details. The graph model sees tags too, but only as your organizing labels:
+it doesn't infer statuses, owners or dependencies from them.
 
 To focus on one tag, press `f` and pick it (or "Untagged"). The board then
 shows only those tasks, and alerts about them, in whichever sort you're
@@ -403,12 +426,13 @@ Per Mission, in `missions/<id>/`:
 | `hidden_tasks.json` | Completed tasks you hid with `x` |
 | `added_tasks.json` | Tasks added with `spook task add` (kept by the model) |
 | `task_tags.json` | Your tags on tasks (`#`) |
+| `dismissed_alerts.json` | Alerts you dismissed, with a copy of each |
 | `takeovers.json` | Tasks moved off agents that closed, and to whom |
 | `messages.json` | Messages agents left for each other with `spook tell`, and when you delivered them |
 | `task_edits.json` | Task fields set with `spook task update` (kept by the model until released) |
 | `trash.json` | Trashed tasks, with a snapshot of each |
 | `status_overrides.json` | Statuses set by hand: by you with `c`, or by an agent with `spook task done/reopen` |
-| `task_notes.json` | Your private notes on tasks |
+| `task_notes.json` | Your notes on tasks |
 | `notes_delivered.json` | Which agent pane has been pointed at which notes |
 | `briefs/<task>.md` | Briefs handed to agents |
 | `launches.json` | Which pane was started for which task |
@@ -442,7 +466,7 @@ spook/
   analyze.py        prompts, JSON schemas, claude -p calls
   activity.py       background call log
   launch.py         start an agent for a task; briefs; deliver notes on g
-  notes.py          private task notes and their delivery to agents
+  notes.py          task notes and their delivery to agents
   herdr.py          herdr CLI/socket helpers, docking
   tui.py            the Textual board
 ```

@@ -96,12 +96,13 @@ GRAPH_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
+                    "id": {"type": "string", "description": "Stable short id like L4; reuse the previous alert's id for the same issue"},
                     "severity": {"type": "string", "enum": ["info", "warn", "critical"]},
                     "text": {"type": "string"},
                     "agents": {"type": "array", "items": {"type": "string"}},
                     "task_ids": {"type": "array", "items": {"type": "string"}},
                 },
-                "required": ["severity", "text", "agents", "task_ids"],
+                "required": ["id", "severity", "text", "agents", "task_ids"],
             },
         },
     },
@@ -158,6 +159,18 @@ dependencies from the records, and merge other agents' matching work into it rat
 creating a duplicate.
 - "Task fields set explicitly" were set by the human or an agent with `spook task update`. Keep \
 each listed field at that value (`concern` is a concern name). Other fields of those tasks are yours.
+- "Notes from the human" are the human's comments on a task: authoritative context. Use them \
+for that task's status, owners, dependencies, detail and alerts, and for related tasks they \
+mention (newest note wins when they disagree). They don't override trash, explicit statuses, \
+explicitly added tasks or explicitly set fields. Raise an alert when an agent's record \
+contradicts a note (e.g. an agent doing what a note says not to do).
+- "Tags" are the human's own labels for sorting and filtering the board. Treat them as a weak \
+hint at most: never derive a status, owner, dependency, concern or alert from a tag alone, and \
+don't mention tags in task text.
+- Give each alert a stable id (L1, L2, ...): reuse the previous alert's id when it's about the same \
+issue, and use a new id only for a new issue. "Alerts dismissed by the human" were read and set \
+aside: don't output them or raise the same issue again under another id, unless something materially \
+new has happened since (then write a new alert saying what changed). Never reuse a dismissed id.
 - Reuse previous task and concern ids for the same work, and never reuse a trashed task's id. \
 Only claim what the records support."""
 
@@ -235,7 +248,9 @@ def update_agent_record(previous: dict | None, meta: dict, digest: str, first_as
 
 def update_graph(agent_records: list[dict], previous: dict | None, trashed: list[dict],
                  overrides: list[dict], scope: str, reserved_ids: list[str], label: str,
-                 added: list[dict] | None = None, edits: list[dict] | None = None) -> dict:
+                 added: list[dict] | None = None, edits: list[dict] | None = None,
+                 dismissed: list[dict] | None = None, notes: list[dict] | None = None,
+                 tags: dict[str, list[str]] | None = None) -> dict:
     prompt = "\n\n".join([
         "# Mission scope",
         scope.strip() or "(none: include all of the agents' work)",
@@ -245,12 +260,18 @@ def update_graph(agent_records: list[dict], previous: dict | None, trashed: list
         json.dumps(previous, indent=2) if previous else "(none)",
         "# Trash (removed from the board by the human; do not recreate)",
         json.dumps(trashed, indent=2) if trashed else "(empty)",
+        "# Alerts dismissed by the human (don't raise again unless something materially new happened)",
+        json.dumps(dismissed, indent=2) if dismissed else "(none)",
         "# Statuses set explicitly (keep these)",
         json.dumps(overrides, indent=2) if overrides else "(none)",
         "# Tasks added explicitly (keep every one)",
         json.dumps(added, indent=2) if added else "(none)",
         "# Task fields set explicitly (keep these values)",
         json.dumps(edits, indent=2) if edits else "(none)",
+        "# Notes from the human, by task",
+        json.dumps(notes, indent=2) if notes else "(none)",
+        "# Tags the human put on tasks (organizing labels only)",
+        json.dumps(tags, indent=2) if tags else "(none)",
         "# Reserved task ids (in use elsewhere on this Mission; never output or reuse)",
         ", ".join(reserved_ids) if reserved_ids else "(none)",
     ])

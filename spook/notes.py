@@ -1,8 +1,9 @@
-"""The human's private notes on tasks.
+"""The human's notes on tasks.
 
-Notes are never sent to spook's analysis models. They reach agents only through
-task briefs: when an agent is started for a task, and when `g` jumps to an
-agent that hasn't been given a task's latest notes yet.
+Notes go to the graph model on every rebuild, as the human's comments on the
+task. They reach agents through task briefs: when an agent is started for a
+task, and when `g` jumps to an agent that hasn't been given a task's latest
+notes yet.
 """
 
 from __future__ import annotations
