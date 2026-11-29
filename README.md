@@ -104,6 +104,11 @@ herdr server reload-config
 4. Press `m` for the Missions tab, where you create Missions and switch between
    them.
 
+Keys that change something ask first: `c`, `t`, `u`, `x`, `X`, `r`, `g`, `a`,
+`q`/`esc` and Mission delete. Cancel has focus, so a stray Enter does
+nothing, and `esc` cancels. Keys that only change the view (`s`, `d`, `?`,
+arrows, tabs) don't ask.
+
 | Key | Action |
 | --- | --- |
 | `?` | Open the Help tab (again to go back) |

@@ -559,16 +559,16 @@ class Confirm(ModalScreen[bool]):
     #confirm_buttons Button { margin-left: 2; }
     """
 
-    def __init__(self, message: str, yes: str) -> None:
+    def __init__(self, message: str, yes: str, variant: str = "error") -> None:
         super().__init__()
-        self.message, self.yes = message, yes
+        self.message, self.yes, self.variant = message, yes, variant
 
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm"):
             yield Static(self.message)
             with Horizontal(id="confirm_buttons"):
                 yield Button("Cancel", id="no")
-                yield Button(self.yes, id="yes", variant="error")
+                yield Button(self.yes, id="yes", variant=self.variant)
 
     def on_mount(self) -> None:
         self.query_one("#no", Button).focus()  # Safe default.
@@ -637,8 +637,10 @@ class Board(App):
     HELP = [
         ("Everywhere", [
             ("?", "Help", "Open this tab; press again to go back."),
-            ("q / esc", "Close", "Close the board. Analysis keeps running in the background."),
-            ("r", "Re-analyze", "Re-read every agent on a Mission and rebuild the task graphs now."),
+            ("q / esc", "Close", "Close the board (asks first). Analysis keeps running in the background."),
+            ("", "Confirms", "Keys that change something (c t u x X r g a q, Mission delete) ask first. Cancel "
+             "has focus, so Enter alone does nothing; esc cancels. View keys (s d ? arrows) don't ask."),
+            ("r", "Re-analyze", "Re-read every agent on a Mission and rebuild the task graphs now (asks first: it costs model calls)."),
             ("m", "Missions", "Go to the Missions tab."),
             ("w", "Agents on Mission", "Choose which agents are on this Mission. An agent can be on "
              "several Missions."),
@@ -1440,9 +1442,24 @@ class Board(App):
 
     # ---------------------------------------------------------------- actions
 
+    def _confirm(self, message: str, yes: str, then, danger: bool = False) -> None:
+        """Ask first (Cancel focused, esc cancels); run then() only on yes."""
+        self.push_screen(Confirm(message, yes, "error" if danger else "primary"),
+                         lambda ok: then() if ok else None)
+
+    def action_quit(self) -> None:
+        where = "this pane" if os.environ.get("HERDR_PANE_ID") else "the popup"
+        self._confirm(f"Close spook's board?\n\nThis closes {where}. Analysis keeps running in the "
+                      "background; reopen the board from herdr.", "Close board", self.exit)
+
     def action_sync(self) -> None:
-        _trigger_sync()
-        self.notify("Re-analysis started")
+        def go() -> None:
+            _trigger_sync()
+            self.notify("Re-analysis started")
+        n = len(self.records)
+        self._confirm(f"Re-analyze now?\n\nSpook re-reads every agent on every Mission and rebuilds the "
+                      f"task graphs. Agents with nothing new cost nothing; each graph rebuild is a model "
+                      f"call (this Mission has {n} agent{'s' * (n != 1)}).", "Re-analyze", go)
 
     # ---------------------------------------------------------------- Missions tab
 
@@ -1578,11 +1595,18 @@ class Board(App):
         if not key or key[0] != "alert":
             return False
         a = self.graph.get("alerts", [])[key[1]] if key[1] < len(self.graph.get("alerts", [])) else None
-        self.query_one(Tree).action_cursor_down()  # Land on a neighbour after it's gone.
-        aid = dismiss_alert(key[1], a["text"]) if a else None
-        self.notify(f"Alert dismissed (u restores it from 'Dismissed')" if aid
-                    else "The alerts just changed; try again", severity="information" if aid else "warning")
-        self.poll()
+        if not a:
+            return True
+
+        def go() -> None:
+            self.query_one(Tree).action_cursor_down()  # Land on a neighbour after it's gone.
+            aid = dismiss_alert(key[1], a["text"])
+            self.notify(f"Alert dismissed (u restores it from 'Dismissed')" if aid
+                        else "The alerts just changed; try again", severity="information" if aid else "warning")
+            self.poll()
+        self._confirm(f"Dismiss this alert?\n\n{a['text'][:300]}\n\nIt moves to 'Dismissed' under Alerts and "
+                      "the model is told not to raise it again unless something new happens. u restores it.",
+                      "Dismiss", go)
         return True
 
     def action_close_task(self) -> None:
@@ -1594,10 +1618,26 @@ class Board(App):
         if not key or key[0] != "task":
             self.notify("Select a task first", severity="warning")
             return
-        new = toggle_done(key[1])
-        if new:
-            self.notify(f"{key[1]} marked done" if new == "done" else f"{key[1]} reopened ({new})")
-            self.poll()
+        task = next((t for t in self.graph.get("tasks", []) if t["id"] == key[1]), None)
+        if not task:
+            return
+
+        def go() -> None:
+            new = toggle_done(key[1])
+            if new:
+                self.notify(f"{key[1]} marked done" if new == "done" else f"{key[1]} reopened ({new})")
+                self.poll()
+        if task["status"] in ("done", "dropped"):
+            ov = getattr(self, "overrides", {}).get(task["id"]) or {}
+            undo = ov.get("status") == "done" and not ov.get("by")
+            msg = (f"Undo marking {task['id']} done?\n\n{task['title']}\n\nIt goes back to "
+                   f"{ov.get('prev') or 'open'} and the model decides its status again." if undo else
+                   f"Reopen {task['id']}?\n\n{task['title']}\n\nIt's {task['status']} now. It becomes open, "
+                   "and the model keeps it open until you change it.")
+            self._confirm(msg, "Undo" if undo else "Reopen", go)
+        else:
+            self._confirm(f"Mark {task['id']} done?\n\n{task['title']}\n\nIt's {task['status']} now. Your "
+                          "call wins over the model; c again undoes it.", "Mark done", go)
 
     def _render_trash(self) -> None:
         table = self.query_one("#trash", DataTable)
@@ -1670,9 +1710,17 @@ class Board(App):
         if self.query_one(TabbedContent).active == "tab_messages":
             m = self._msg_cursor()
             if m:
-                messages.discard(m["id"])
-                self.notify("Message discarded" if not m.get("delivered_at") else "Message removed")
-                self.poll()
+                def drop() -> None:
+                    messages.discard(m["id"])
+                    self.notify("Message discarded" if not m.get("delivered_at") else "Message removed")
+                    self.poll()
+                if m.get("delivered_at"):
+                    self._confirm(f"Remove this delivered message from the list?\n\n{m['from']} → {m['to']}: "
+                                  f"{m['text'][:200]}", "Remove", drop)
+                else:
+                    self._confirm(f"Discard this message without delivering it?\n\n{m['from']} → {m['to']}: "
+                                  f"{m['text'][:200]}\n\n{m['to']} never sees it. This can't be undone.",
+                                  "Discard", drop, danger=True)
             return
         if self.query_one(TabbedContent).active != "tab_tasks":
             return
@@ -1682,22 +1730,39 @@ class Board(App):
         if not key or key[0] != "task":
             self.notify("Select a task first", severity="warning")
             return
-        self.query_one(Tree).action_cursor_down()  # Land on a neighbour after it's gone.
-        if trash_task(key[1]):
-            self.notify(f"{key[1]} moved to Trash (u restores it there)")
-        self.poll()
+        title = next((t["title"] for t in self.graph.get("tasks", []) if t["id"] == key[1]), "")
+
+        def go() -> None:
+            self.query_one(Tree).action_cursor_down()  # Land on a neighbour after it's gone.
+            if trash_task(key[1]):
+                self.notify(f"{key[1]} moved to Trash (u restores it there)")
+            self.poll()
+        self._confirm(f"Move {key[1]} to Trash?\n\n{title}\n\nIt leaves the board and the model won't "
+                      "recreate it. u in the Trash tab restores it.", "Move to Trash", go, danger=True)
 
     def action_restore_task(self) -> None:
         key = self._current_key() if self.query_one(TabbedContent).active == "tab_tasks" else None
         if key and key[0] == "dalert":
-            if restore_alert(key[1]):
-                self.notify("Alert restored")
-                self.poll()
+            e = getattr(self, "dismissed", {}).get(key[1])
+
+            def back() -> None:
+                if restore_alert(key[1]):
+                    self.notify("Alert restored")
+                    self.poll()
+            self._confirm(f"Restore this alert?\n\n{(e or {}).get('alert', {}).get('text', '')[:300]}\n\n"
+                          "It goes back under Alerts and the model may raise it again.", "Restore", back)
             return
         tid = self._trash_cursor()
-        if tid and restore_task(tid):
-            self.notify(f"{tid} restored to the board")
-            self.poll()
+        if not tid:
+            return
+        title = self.trash.get(tid, {}).get("task", {}).get("title", "")
+
+        def go() -> None:
+            if restore_task(tid):
+                self.notify(f"{tid} restored to the board")
+                self.poll()
+        self._confirm(f"Restore {tid} to the board?\n\n{title}\n\nThe model is no longer told to leave "
+                      "it out.", "Restore", go)
 
     def action_delete_forever(self) -> None:
         tid = self._trash_cursor()
@@ -1729,21 +1794,29 @@ class Board(App):
         if not task:
             self.notify("Select a task first", severity="warning")
             return
-        hidden = self.hidden
-        if task["id"] in hidden:
-            hidden.discard(task["id"])
-            self.notify(f"{task['id']} unhidden")
-        elif task["status"] in ("done", "dropped"):
-            hidden.add(task["id"])
-            self.notify(f"{task['id']} hidden (d shows hidden tasks)")
-        else:
+        unhide = task["id"] in self.hidden
+        if not unhide and task["status"] not in ("done", "dropped"):
             self.notify("Only completed tasks can be hidden", severity="warning")
             return
-        # Move off the row first so the cursor lands on a neighbour, not the top.
-        if not self.show_hidden and task["id"] in hidden:
-            self.query_one(Tree).action_cursor_down()
-        write_json(missions.mission_dir() / "hidden_tasks.json", sorted(hidden))
-        self._render_tree()
+
+        def go() -> None:
+            hidden = self.hidden
+            if unhide:
+                hidden.discard(task["id"])
+                self.notify(f"{task['id']} unhidden")
+            else:
+                hidden.add(task["id"])
+                self.notify(f"{task['id']} hidden (d shows hidden tasks)")
+                # Move off the row first so the cursor lands on a neighbour, not the top.
+                if not self.show_hidden:
+                    self.query_one(Tree).action_cursor_down()
+            write_json(missions.mission_dir() / "hidden_tasks.json", sorted(hidden))
+            self._render_tree()
+        if unhide:
+            self._confirm(f"Unhide {task['id']}?\n\n{task['title']}\n\nIt shows on the board again.", "Unhide", go)
+        else:
+            self._confirm(f"Hide {task['id']}?\n\n{task['title']}\n\nDisplay only: it stays in the graph. "
+                          "d shows hidden tasks; x on it again unhides it.", "Hide", go)
 
     def action_toggle_hidden(self) -> None:
         self.show_hidden = not self.show_hidden
