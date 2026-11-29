@@ -188,6 +188,56 @@ class MissionForm(ModalScreen[dict | None]):
         self.dismiss(None)
 
 
+class GotoConfirm(ModalScreen[str | None]):
+    """Confirm g: show the prompt it would type, then type and jump, just jump, or cancel."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    DEFAULT_CSS = """
+    GotoConfirm { align: center middle; }
+    #goto { width: 96%; max-width: 110; height: auto; max-height: 90%; border: round $accent;
+            padding: 1 2; background: $panel; }
+    #goto Label { margin-top: 1; color: $text-muted; }
+    #goto_title { text-style: bold; }
+    #goto_prompt { border: round $primary-darken-2; padding: 0 1; height: auto; max-height: 14; }
+    #goto_warn { margin-top: 1; color: $warning; height: auto; }
+    #goto_buttons { height: auto; margin-top: 1; align-horizontal: right; }
+    #goto_buttons Button { margin-left: 2; }
+    """
+
+    def __init__(self, record: dict, task: dict | None, plan: dict) -> None:
+        super().__init__()
+        self.record, self.task_, self.plan = record, task, plan
+
+    def compose(self) -> ComposeResult:
+        r, p = self.record, self.plan
+        with VerticalScroll(id="goto"):
+            yield Static(f"Jump to {r['alias']} · {r.get('workspace', '')} · {p.get('status') or '?'}", id="goto_title")
+            yield Static(f"About {self.task_['id']}: {self.task_['title']}" if self.task_
+                         else "Delivering what's waiting for it (notes it hasn't seen, messages)", classes="muted")
+            if p["why_not"]:
+                yield Static(p["why_not"], id="goto_warn")
+            else:
+                yield Label("Prompt to type into its input box. It is NOT sent: you review it and press Enter.")
+                yield Static(Text(p["prompt"]), id="goto_prompt")
+                if p.get("pending_other"):
+                    yield Static(f"{r['alias']} still has the prompt for {p['pending_other']} typed and not sent. "
+                                 "Typing adds this one after it.", id="goto_warn")
+            with Horizontal(id="goto_buttons"):
+                yield Button("Cancel", id="cancel")
+                yield Button("Just jump", id="jump")
+                if not p["why_not"]:
+                    yield Button("Type prompt & jump", id="type", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#cancel", Button).focus()  # Enter right after g does nothing by accident.
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(None if event.button.id == "cancel" else event.button.id)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class LaunchAgent(ModalScreen[dict | None]):
     """Confirm, then start a Claude agent for a task with a pre-filled prompt."""
 
@@ -608,10 +658,10 @@ class Board(App):
              "each task with the tasks it depends on beneath it; or by your tags (a task with "
              "several tags shows under each, untagged ones last); or by owner agent (a task with "
              "several owners shows under each, unowned ones last)."),
-            ("g", "Jump to agent", "Focus the agent that owns the task and type a prompt pointing it at the "
-             "task's brief, including notes it hasn't seen (typed, not sent; only when the agent is idle, "
-             "and not twice before it takes a turn). On an unowned task, or one whose agent's pane closed, "
-             "offers to start one."),
+            ("g", "Jump to agent", "Jump to the agent that owns the task. A dialog shows the prompt it would "
+             "type, pointing the agent at the task's brief and notes it hasn't seen: Type prompt & jump, Just "
+             "jump, or Cancel (focused; esc too). Typed, not sent; only when the agent is idle. On an unowned "
+             "task, or one whose agent's pane closed, offers to start one."),
             ("a", "Start agent", "Start a new Claude agent for the task. Confirm first; the prompt is typed, not sent."),
             ("c", "Done / reopen", "Mark the task done by hand, or reopen a done task. Again to undo. Your call wins over the model."),
             ("c / t on an alert", "Dismiss", "Set the alert aside. It moves to 'Dismissed' under Alerts, and the "
@@ -630,13 +680,14 @@ class Board(App):
             ("↑ ↓", "Inspect", "Messages agents left for each other with `spook tell`. Waiting ones (✉) "
              "come first; delivered ones (✓) below them."),
             ("g", "Deliver", "Type the selected message, with anything else waiting for that agent, into its "
-             "input box. Not sent: review it there and press Enter. Only when the agent is idle."),
+             "input box, after a confirm dialog showing the prompt. Not sent: review it there and press Enter. "
+             "Only when the agent is idle."),
             ("t", "Discard", "Drop the selected message without delivering it (or clear a delivered one)."),
         ]),
         ("Agents", [
-            ("g", "Jump to agent", "Focus the selected agent's pane, pointing it at notes it hasn't seen "
-             "on tasks it owns and at messages other agents left for it (typed, not sent). "
-             "✉ shows how many messages are waiting."),
+            ("g", "Jump to agent", "Jump to the selected agent's pane. A dialog shows the prompt it would type, "
+             "pointing it at notes it hasn't seen on tasks it owns and messages other agents left for it "
+             "(typed, not sent), or lets you just jump. ✉ shows how many messages are waiting."),
         ]),
         ("Activity", [
             ("↑ ↓", "Inspect", "Select a background analysis call to see its timing, size, cost and errors."),
@@ -1741,31 +1792,33 @@ class Board(App):
                 self.notify(f"{alias}'s pane is closed.", severity="warning")
             return
         owned = [t for t in self.graph.get("tasks", []) if alias in t.get("owners", [])]
+        about = task if task and not on_agents else None
         try:
-            if task and not on_agents:
-                # A second g on the same task right after a "pending" warning types anyway.
-                again = getattr(self, "_g_warned", None) == (r["pane_id"], task["id"])
-                result = launch.point_at_task(r, task, owned, self.graph, force=again)
-                self._g_warned = (r["pane_id"], task["id"]) if result.startswith("pending:") else None
-            else:
-                result = launch.deliver_pending(r, owned, self.graph)
+            plan = launch.plan_prompt(r, about, owned, self.graph)
         except Exception as e:
-            result = f"error:{e}"
-        if result == "typed":
-            what = f"at {task['id']}" if task and not on_agents else "at what was waiting for it"
-            self.notify(f"Typed a prompt into {alias} pointing it {what}. Review it and press Enter.")
-        elif result.startswith("pending:"):
-            self.notify(f"{alias} already has a prompt for {result[8:]} typed and not sent. Send or clear it, "
-                        f"or press g again to type the one for {task['id']} anyway.", severity="warning")
-        elif result == "already":
-            self.notify(f"The prompt for {task['id']} is already typed in {alias}.")
-        elif result.startswith("busy:"):
-            self.notify(f"{alias} is {result[5:]}; nothing typed. Press g again when it's idle.", severity="warning")
-        elif result.startswith("error:"):
-            self.notify(f"Couldn't type the prompt: {result[6:]}", severity="error")
-        herdr.focus_pane(r["pane_id"])
-        if not os.environ.get("HERDR_PANE_ID"):  # Popup: get out of the way. Docked: stay.
-            self.exit()
+            self.notify(f"Couldn't check {alias}: {e}", severity="error")
+            return
+
+        def done(choice: str | None) -> None:
+            if not choice:
+                return
+            if choice == "type":
+                try:
+                    result = launch.type_prompt(r, plan)
+                except Exception as e:
+                    result = f"error:{e}"
+                if result == "typed":
+                    what = f"at {about['id']}" if about else "at what was waiting for it"
+                    self.notify(f"Typed a prompt into {alias} pointing it {what}. Review it and press Enter.")
+                elif result.startswith("busy:"):
+                    self.notify(f"{alias} became {result[5:]}; nothing typed.", severity="warning")
+                else:
+                    self.notify(f"Couldn't type the prompt: {result[6:]}", severity="error")
+            herdr.focus_pane(r["pane_id"])
+            if not os.environ.get("HERDR_PANE_ID"):  # Popup: get out of the way. Docked: stay.
+                self.exit()
+
+        self.push_screen(GotoConfirm(r, about, plan), done)
 
     def action_notes(self) -> None:
         if self._on_missions_tab():

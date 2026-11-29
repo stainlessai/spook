@@ -114,7 +114,7 @@ herdr server reload-config
 | `delete` | Missions tab: delete the selected Mission (asks first) |
 | `w` | Choose the agents on this Mission (`space` toggles, `s` saves, `esc` cancels) |
 | `r` | Re-analyze every agent on a Mission now |
-| `g` | Jump to the agent behind the selected task or row, typing (not sending) a prompt that points it at the task (on an unowned task, offers to start one) |
+| `g` | Jump to the agent behind the selected task or row. A dialog shows the prompt it would type (never sent): type it and jump, just jump, or cancel. On an unowned task, offers to start one |
 | `a` | Start an agent for the selected task |
 | `c` | Mark the selected task done by hand, or reopen a done task (again to undo). On an alert: dismiss it |
 | `n` | Add or delete notes on the selected task |
@@ -228,12 +228,18 @@ for the agents:
 
 - **Starting an agent with `a`:** the brief includes a "Notes from the human"
   section.
-- **Jumping to an agent with `g`:** spook refreshes the task's brief and types
-  a one-line prompt into the agent's input box pointing it at the task, and at
-  any notes it hasn't seen on its tasks, without sending it. It only types when
-  the agent is idle; if the agent is busy, it says so and types nothing.
-  Pressing `g` again before the agent has taken a turn doesn't type it twice.
-  On the Agents tab, `g` only types a prompt when there are unseen notes.
+- **Jumping to an agent with `g`:** spook refreshes the task's brief and opens
+  a dialog showing the one-line prompt it would type into the agent's input
+  box. The prompt points the agent at the task and at any notes it hasn't seen
+  on its tasks. Choose **Type prompt & jump**, **Just jump** (focus the pane,
+  type nothing) or **Cancel**. Cancel has focus, so a stray Enter does
+  nothing, and `esc` cancels too. The prompt is never sent.
+  - If the agent is busy, or the same prompt is already typed and not sent,
+    the dialog says so and offers only Just jump.
+  - If a prompt for another task is still typed there, the dialog warns that
+    typing adds this one after it.
+  - On the Agents and Messages tabs, the prompt covers only what's waiting:
+    unseen notes and messages.
 
 Note text goes to the graph model, which writes the task details, so a note's
 wording can show up there.

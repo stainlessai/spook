@@ -222,67 +222,71 @@ def _transcript_size(record: dict) -> int:
     return p.stat().st_size if p else -1
 
 
-def point_at_task(record: dict, task: dict, owned: list[dict], graph: dict, force: bool = False) -> str:
-    """Type a prompt into an existing agent's input box pointing it at a task's brief
-    (and at notes it hasn't seen on its other tasks). Never sends it, and only types
-    when the agent is idle. Returns "typed", "already", "pending:<task id>" (a prompt for
-    another task is still sitting there; pass force=True to type anyway) or "busy:<status>"."""
+def plan_prompt(record: dict, task: dict | None, owned: list[dict], graph: dict) -> dict:
+    """What g would type into an existing agent, without typing it (g asks first).
+
+    With a task: a prompt pointing the agent at the task's brief, plus notes it hasn't
+    seen on its other tasks. Without one: only what's waiting for it (unseen notes,
+    messages from other agents). Briefs are refreshed as a side effect.
+
+    Returns {"prompt", "status", "why_not" (why nothing can be typed, or None),
+    "pending_other" (task id of an earlier prompt still typed and not sent), ...}."""
     pane_id = record["pane_id"]
     status = herdr.call("agent", "get", pane_id).get("agent", {}).get("agent_status")
-    if status not in ("idle", "done"):
-        return f"busy:{status}"
-    # Pressing g again before the agent has taken a turn would type the prompt twice.
-    typed_path = missions.mission_dir() / "typed_prompts.json"
-    typed = read_json(typed_path, {})
-    size = _transcript_size(record)
-    last = typed.get(pane_id)
-    if last and last.get("transcript_size") == size and size != -1:
-        if last.get("task_id") == task["id"]:
-            return "already"
-        if not force:
-            return f"pending:{last.get('task_id')}"
     pending = notes.undelivered(pane_id, [t["id"] for t in owned])
-    brief = write_brief(task, graph)
-    prompt = (f"Let's work on spook task {task['id']}: {task['title']}. Read the brief at {brief}: it has "
-              f"the task, what it waits on, what's waiting on it, and what other agents are doing.")
-    if task["id"] in pending:
-        n = pending[task["id"]]
-        prompt += f" It includes {n} new note{'s' * (n > 1)} from me under 'Notes from the human'; follow them."
-    others = [t for t in owned if t["id"] in pending and t["id"] != task["id"]]
-    if others:
-        prompt += " I've also added notes on " + " and ".join(
-            f"{t['id']} ({write_brief(t, graph)})" for t in others) + "."
     inbox = messages.pending(to=record["alias"])
-    prompt += messages.as_prompt(inbox)
-    herdr.call("pane", "send-text", pane_id, prompt)
-    notes.mark_delivered(pane_id, list(pending))
-    messages.mark_delivered([m["id"] for m in inbox])
-    typed[pane_id] = {"task_id": task["id"], "transcript_size": size, "at": time.time()}
-    write_json(typed_path, typed)
-    return "typed"
+    size = _transcript_size(record)
+    plan = {"pane_id": pane_id, "task_id": task["id"] if task else None, "status": status, "prompt": "",
+            "notes": pending, "inbox": [m["id"] for m in inbox], "transcript_size": size,
+            "why_not": None, "pending_other": None}
+    if task:
+        # A prompt typed since the agent's last turn is still sitting in its input box.
+        last = read_json(missions.mission_dir() / "typed_prompts.json", {}).get(pane_id)
+        if last and last.get("transcript_size") == size and size != -1:
+            if last.get("task_id") == task["id"]:
+                plan["why_not"] = f"The prompt for {task['id']} is already typed in {record['alias']} and not sent yet."
+            else:
+                plan["pending_other"] = last.get("task_id")
+        brief = write_brief(task, graph)
+        prompt = (f"Let's work on spook task {task['id']}: {task['title']}. Read the brief at {brief}: it has "
+                  f"the task, what it waits on, what's waiting on it, and what other agents are doing.")
+        if task["id"] in pending:
+            n = pending[task["id"]]
+            prompt += f" It includes {n} new note{'s' * (n > 1)} from me under 'Notes from the human'; follow them."
+        others = [t for t in owned if t["id"] in pending and t["id"] != task["id"]]
+        if others:
+            prompt += " I've also added notes on " + " and ".join(
+                f"{t['id']} ({write_brief(t, graph)})" for t in others) + "."
+    elif pending or inbox:
+        prompt = ""
+        if pending:
+            briefs = [str(write_brief(t, graph)) for t in owned if t["id"] in pending]
+            what = ", ".join(f"{tid} ({n} new note{'s' * (n > 1)})" for tid, n in pending.items())
+            prompt = (f"I've added notes on {what} in spook. Read the 'Notes from the human' section of "
+                      f"{' and '.join(briefs)} and take them into account.")
+    else:
+        plan["why_not"] = f"Nothing new for {record['alias']}: no notes it hasn't seen and no waiting messages."
+        return plan
+    plan["prompt"] = (prompt + messages.as_prompt(inbox)).strip()
+    if not plan["why_not"] and status not in ("idle", "done"):
+        plan["why_not"] = f"{record['alias']} is {status}, so nothing can be typed now. Try again when it's idle."
+    return plan
 
 
-def deliver_pending(record: dict, tasks: list[dict], graph: dict) -> str:
-    """Type a prompt into an existing agent pointing it at notes it hasn't seen (via
-    refreshed briefs) and at messages other agents left for it. Only when there is
-    something to deliver and the agent is idle; never sent. Returns what happened:
-    "none", "typed" or "busy:<status>"."""
+def type_prompt(record: dict, plan: dict) -> str:
+    """Type a plan_prompt() prompt into the agent's input box (never sent) and record
+    what it delivered. Returns "typed" or "busy:<status>" if the agent got busy meanwhile."""
     pane_id = record["pane_id"]
-    pending = notes.undelivered(pane_id, [t["id"] for t in tasks])
-    inbox = messages.pending(to=record["alias"])
-    if not pending and not inbox:
-        return "none"
     status = herdr.call("agent", "get", pane_id).get("agent", {}).get("agent_status")
     if status not in ("idle", "done"):
         return f"busy:{status}"
-    prompt = ""
-    if pending:
-        briefs = [str(write_brief(t, graph)) for t in tasks if t["id"] in pending]
-        what = ", ".join(f"{tid} ({n} new note{'s' * (n > 1)})" for tid, n in pending.items())
-        prompt = (f"I've added notes on {what} in spook. Read the 'Notes from the human' section of "
-                  f"{' and '.join(briefs)} and take them into account.")
-    prompt = (prompt + messages.as_prompt(inbox)).strip()
-    herdr.call("pane", "send-text", pane_id, prompt)
-    notes.mark_delivered(pane_id, list(pending))
-    messages.mark_delivered([m["id"] for m in inbox])
+    herdr.call("pane", "send-text", pane_id, plan["prompt"])
+    notes.mark_delivered(pane_id, list(plan["notes"]))
+    messages.mark_delivered(plan["inbox"])
+    if plan["task_id"]:
+        # So the next g knows this prompt is still sitting there until the agent takes a turn.
+        typed_path = missions.mission_dir() / "typed_prompts.json"
+        typed = read_json(typed_path, {})
+        typed[pane_id] = {"task_id": plan["task_id"], "transcript_size": plan["transcript_size"], "at": time.time()}
+        write_json(typed_path, typed)
     return "typed"
