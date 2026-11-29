@@ -14,9 +14,10 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import activity, herdr, missions, notes, tags
+from . import analyze
 from .analyze import update_agent_record, update_graph
 from .paths import file_lock, load_config, log, read_json, state_dir, write_json
-from .transcript import digest_lines, find_transcript, read_new
+from .transcript import digest_lines, find_transcript, read_new_lines
 
 FINISHED = {"idle", "done", "blocked"}
 
@@ -100,21 +101,59 @@ def _repo(cwd: str) -> tuple[str, str]:
     return Path(top).name, "" if rel == "." else rel
 
 
-def _chunks(lines: list[str], budget: int) -> list[str]:
-    out, cur, size = [], [], 0
-    for line in lines:
+def _chunks(lines: list[tuple[str, int]], budget: int, end: int) -> list[tuple[str, int]]:
+    """Split (digest line, transcript offset after it) pairs into budget-sized chunks.
+    Each chunk comes with the offset to save once it has been read; the last one gets `end`."""
+    out, cur, size, at = [], [], 0, 0
+    for line, off in lines:
         if size + len(line) > budget and cur:
-            out.append("\n".join(cur))
+            out.append(("\n".join(cur), at))
             cur, size = [], 0
         cur.append(line[:budget])
         size += len(line) + 1
+        at = off
     if cur:
-        out.append("\n".join(cur))
+        out.append(("\n".join(cur), end))
     return out
 
 
-def update_agent(a: dict, ws_labels: dict[str, str]) -> bool:
-    """Bring one agent's record up to date. Returns True if its record changed."""
+# A summary that comes back empty (it happens: e.g. every field "x") must not replace a good
+# one or skip the conversation it was meant to cover.
+SUMMARY_TRIES = 2         # calls per chunk before giving up on it for now
+SUMMARY_ATTEMPTS = 3      # syncs that give up on the same lines before spook stops retrying them
+BIG_CHUNK = 20_000
+
+
+def _unusable(record, chunk_chars: int = 0) -> str | None:
+    """Why this agent record can't be used, or None if it's fine."""
+    if not isinstance(record, dict):
+        return "no record returned"
+    title, summary = (record.get("title") or "").strip(), (record.get("summary") or "").strip()
+    if len(title) < 3 or len(summary) < 3:
+        return f"empty summary (title {title!r}, summary {summary[:20]!r})"
+    if chunk_chars >= BIG_CHUNK and not record.get("work_items") and len(summary) < 40:
+        return f"no work items or summary from {chunk_chars:,} characters of conversation"
+    return None
+
+
+def summary_problems(mission: str | None = None) -> dict[str, str]:
+    """alias -> why spook has no usable summary, for this Mission's open agents."""
+    out = {}
+    for sid in missions.members(mission):
+        r = read_json(_agent_path(sid), {})
+        if not r.get("alias") or r.get("gone"):
+            continue
+        why = (r.get("summary_error") or {}).get("reason") or r.get("error")
+        if not why and r.get("record"):
+            why = _unusable(r["record"])
+        if why:
+            out[r["alias"]] = why
+    return out
+
+
+def update_agent(a: dict, ws_labels: dict[str, str], retry: bool = False) -> bool:
+    """Bring one agent's record up to date. Returns True if its record changed.
+    retry: try lines that have already failed SUMMARY_ATTEMPTS times again (a full sync)."""
     cfg = load_config()
     sid = a["agent_session"]["value"]
     path = _agent_path(sid)
@@ -140,36 +179,65 @@ def update_agent(a: dict, ws_labels: dict[str, str]) -> bool:
         return False
     rec["transcript"] = str(tpath)
 
-    lines, new_offset = read_new(tpath, rec.get("offset", 0))
-    digest, title = digest_lines(lines)
-    if title:
-        rec["ai_title"] = title
+    raw, new_offset = read_new_lines(tpath, rec.get("offset", 0))
+    digest: list[tuple[str, int]] = []
+    for line, off in raw:
+        d, title = digest_lines([line])
+        if title:
+            rec["ai_title"] = title
+        digest += [(x, off) for x in d]
+    rec.pop("error", None)
     if not digest:
         rec["offset"] = new_offset
+        rec.pop("summary_error", None)
         write_json(path, rec)
         return False
 
+    err = rec.get("summary_error")
+    if err and not retry and err.get("attempts", 0) >= SUMMARY_ATTEMPTS and new_offset <= err.get("size", 0):
+        write_json(path, rec)  # Gave up on these lines; wait for new ones or a full sync.
+        return False
+
     if "first_ask" not in rec:
-        first = next((d for d in digest if d.startswith("\n## USER")), None)
+        first = next((d for d, _ in digest if d.startswith("\n## USER")), None)
         rec["first_ask"] = first.split("\n", 2)[-1] if first else None
 
-    chunks = _chunks(digest, cfg["digest_budget_chars"])
-    if not rec.get("record"):
+    chunks = _chunks(digest, cfg["digest_budget_chars"], new_offset)
+    if not rec.get("record") or _unusable(rec["record"]):
+        rec.pop("record", None)
         skipped = max(0, len(chunks) - cfg["max_backfill_chunks"])
         if skipped:
             log(f"{rec['alias']} backfill: skipping {skipped} older chunks")
         chunks = chunks[skipped:]
 
     meta = {k: rec.get(k) for k in ("alias", "workspace", "repo", "path_in_repo", "cwd", "ai_title")}
-    for i, chunk in enumerate(chunks, 1):
+    changed = False
+    for i, (chunk, end) in enumerate(chunks, 1):
         what = f"{rec['alias']} {rec['workspace']}" + (f" (part {i}/{len(chunks)})" if len(chunks) > 1 else "")
         set_status(phase=f"reading {what}")
-        rec["record"] = update_agent_record(rec.get("record"), meta, chunk, rec.get("first_ask"), what)
+        for attempt in range(1, SUMMARY_TRIES + 1):
+            out = update_agent_record(rec.get("record"), meta, chunk, rec.get("first_ask"), what)
+            why = _unusable(out, len(chunk))
+            if not why:
+                break
+            activity.record("call_reject", id=analyze.last_call_id, error=f"unusable answer: {why}")
+            log(f"{what}: unusable summary ({why}), try {attempt}/{SUMMARY_TRIES}")
+        if why:
+            # Keep the last good record and the offset it covers; a later sync tries again.
+            same = err and err.get("offset") == rec.get("offset", 0)
+            rec["summary_error"] = {"reason": why, "at": time.time(), "part": what,
+                                    "attempts": (err.get("attempts", 0) if same else 0) + 1,
+                                    "offset": rec.get("offset", 0), "size": new_offset}
+            write_json(path, rec)
+            log(f"{rec['alias']}: no usable summary after {SUMMARY_TRIES} tries ({why}); keeping the previous one")
+            return changed
+        rec["record"] = out
+        rec["offset"] = end  # Progress is saved per part: a failure later doesn't redo this one.
         rec["updated_at"] = time.time()
+        rec.pop("summary_error", None)
+        err = None
         write_json(path, rec)
-    rec["offset"] = new_offset
-    rec.pop("error", None)
-    write_json(path, rec)
+        changed = True
     log(f"{rec['alias']} updated from {len(digest)} digest lines")
     return True
 
@@ -180,7 +248,8 @@ def mission_records(mission: str | None = None) -> list[dict]:
     out = []
     for sid in mem:
         r = read_json(_agent_path(sid), {})
-        if r.get("record"):
+        if r.get("record") or r.get("summary_error"):  # Unreadable agents still show, flagged.
+            r.setdefault("record", {})
             out.append(r)
     return sorted(out, key=lambda r: int(r["alias"][1:]))
 
@@ -557,7 +626,7 @@ def process(items: list[str]) -> None:
 
     for a in todo:
         try:
-            update_agent(a, ws_labels)
+            update_agent(a, ws_labels, retry=everything)
         except Exception as e:
             log(f"agent {a['pane_id']} failed: {e!r}")
             set_status(error=f"{a['pane_id']}: {e}")
@@ -579,6 +648,7 @@ def _fingerprint(records: list[dict], mission: str) -> str:
     info = missions.info(mission)
     key = [(r["session_id"], r.get("updated_at"), r.get("gone")) for r in records]
     key += [sorted(missions.members(mission)), info.get("scope", "")]
+    key += [sorted(summary_problems(mission).items())]
     # The human's notes and tags feed the graph, so changing them warrants a rebuild.
     key += [notes.load(mission), tags.load(mission)]
     return hashlib.sha1(json.dumps(key, sort_keys=True).encode()).hexdigest()
@@ -621,6 +691,7 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
         return
     set_status(phase=f"[{info['name']}] rebuilding task graph from {len(records)} agents")
     launches = read_json(d / "launches.json", {})
+    problems = summary_problems(mid)
     agents_in = [
         {
             "id": r["alias"],
@@ -629,6 +700,7 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
             "path_in_repo": r["path_in_repo"],
             "herdr_status": "closed" if r.get("gone") else r.get("agent_status"),
             "launched_for_task": (launches.get(r.get("pane_id")) or {}).get("task_id"),
+            **({"summary_problem": problems[r["alias"]]} if r["alias"] in problems else {}),
             **r["record"],
         }
         for r in records
@@ -707,6 +779,13 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
         _apply_edits(kept, graph, load_edits(mid))
         # Dismissed alerts stay dismissed (including ones dismissed while the model ran).
         dis = load_dismissed(mid)
+        # Spook's own alerts: agents it couldn't summarize, whose work may be missing here.
+        graph["alerts"] = [a for a in graph.get("alerts", []) if not str(a.get("id", "")).startswith("S-")]
+        for alias, why in summary_problems(mid).items():
+            graph["alerts"].append({
+                "id": f"S-{alias}", "severity": "warn", "agents": [alias], "task_ids": [],
+                "text": f"Spook couldn't summarize {alias} ({why}), so its work may be missing or out of date "
+                        "on this board. It retries on the agent's next turn; r retries now."})
         graph["alerts"] = [a for a in graph.get("alerts", []) if a.get("id") not in dis]
         _ensure_alert_ids(graph["alerts"], set(dis))
         # Closed agents own nothing: their tasks go to the workspace's original agent.

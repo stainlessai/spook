@@ -139,6 +139,9 @@ ignore the rest of an agent's work. If there is no scope, include everything.
 - When a `need` has no task or owner anywhere, create an unowned task for it and raise an alert.
 - Raise alerts for: unowned needs, two agents making conflicting changes, an agent's change that \
 another agent probably doesn't know about, and agents blocked on each other.
+- An agent with `summary_problem` has no usable status record right now (spook couldn't read it): \
+keep its tasks from the previous graph as they are; don't drop or reassign them for lack of evidence. \
+Spook raises its own alert about it, so don't.
 - An agent whose `herdr_status` is "closed" is gone: don't make it an owner. Spook hands its tasks \
 to another open agent itself, so keep the owners you're given in the previous graph.
 - An agent with `launched_for_task` was started by the human specifically for that task id: \
@@ -186,6 +189,9 @@ def _env() -> dict:
     return env
 
 
+last_call_id: str | None = None  # The latest call's activity id, to flag an unusable answer.
+
+
 def claude_json(system: str, prompt: str, schema: dict, model: str, label: str) -> dict:
     cfg = load_config()
     cwd = state_dir() / "claude-cwd"
@@ -204,7 +210,8 @@ def claude_json(system: str, prompt: str, schema: dict, model: str, label: str) 
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, cwd=cwd, env=_env(),
     )
-    call_id = activity.record("call_start", label=label, model=model, pid=proc.pid, chars=len(prompt))
+    global last_call_id
+    call_id = last_call_id = activity.record("call_start", label=label, model=model, pid=proc.pid, chars=len(prompt))
     t0 = time.time()
 
     def fail(msg: str):

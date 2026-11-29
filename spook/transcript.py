@@ -107,6 +107,27 @@ def read_new(path: Path, offset: int) -> tuple[list[str], int]:
     return chunk.decode("utf-8", "replace").splitlines(), offset + len(chunk)
 
 
+def read_new_lines(path: Path, offset: int) -> tuple[list[tuple[str, int]], int]:
+    """Like read_new, but each line comes with the byte offset just past it, so a
+    reader can save its progress partway. Splits on newlines only."""
+    size = path.stat().st_size
+    if size < offset:  # Truncated or replaced: start over.
+        offset = 0
+    if size == offset:
+        return [], offset
+    with path.open("rb") as f:
+        f.seek(offset)
+        data = f.read()
+    end = data.rfind(b"\n")
+    if end < 0:
+        return [], offset
+    out, pos = [], offset
+    for raw in data[: end + 1].split(b"\n")[:-1]:
+        pos += len(raw) + 1
+        out.append((raw.decode("utf-8", "replace"), pos))
+    return out, pos
+
+
 def fit_budget(lines: list[str], budget: int) -> str:
     """Keep the start (the original ask) and as much of the end as fits."""
     text = "\n".join(lines)

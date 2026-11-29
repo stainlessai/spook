@@ -4,6 +4,7 @@ Each line is one event:
   {"ev": "call_start", "id", "ts", "label", "model", "pid", "chars"}
   {"ev": "call_end",   "id", "ts", "ok", "duration_ms", "cost", "error"}
   {"ev": "sync",       "ts", "trigger", "items"}
+  {"ev": "call_reject", "id", "ts", "error"}: the call worked but its answer was unusable
 """
 
 from __future__ import annotations
@@ -71,6 +72,8 @@ def load(limit: int = 300) -> tuple[list[dict], list[dict]]:
             c = calls[e["id"]]
             c.update(state="done" if e.get("ok") else "error", ended=e["ts"],
                      duration_ms=e.get("duration_ms"), cost=e.get("cost"), error=e.get("error"))
+        elif e["ev"] == "call_reject" and e["id"] in calls:
+            calls[e["id"]].update(state="error", error=e.get("error"))
         elif e["ev"] == "sync":
             syncs.append(e)
     for c in calls.values():

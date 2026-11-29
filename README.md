@@ -54,6 +54,14 @@ agent finishes a turn
 - Analysis runs through headless Claude Code (`claude -p`) with no tools and
   no saved session. Each call can only read the text it's given and return
   JSON.
+- A long read is done in parts, and spook saves its place after each one.
+- Now and then the model returns an empty summary (e.g. every field "x").
+  Spook rejects it and tries once more. If that fails too, it keeps the
+  agent's previous summary and its place in the transcript, so the lines are
+  read again on the agent's next turn. After 3 failed syncs on the same lines
+  it waits for new ones, or for `r`. Meanwhile the agent shows "no summary" on
+  the Agents tab, the status line counts it, and an alert on the Mission says
+  its work may be missing. The rejected calls show as failed in Activity.
 
 ## Requirements
 
@@ -450,6 +458,9 @@ place.
   log list --plugin spook` for hook errors.
 - **"Credit balance is too low" in Activity.** An `ANTHROPIC_API_KEY` without
   credit is being used. Keep `strip_api_key = true`, or top up the key.
+- **"No summary" on an agent.** Spook couldn't get a usable summary of its
+  latest work (see "How it works"). Press `r` to retry now. The agent's detail
+  shows why, and Activity shows the rejected calls.
 - **An agent is missing from the picker.** Only Claude Code panes that herdr
   reports with a session id can be added. See `herdr agent list`.
 

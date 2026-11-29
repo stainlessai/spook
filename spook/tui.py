@@ -22,7 +22,7 @@ from . import activity, herdr, launch, messages, missions, notes, tags
 from .paths import read_json, state_dir, write_json
 from .worker import (
     delete_forever, dismiss_alert, live_agents, load_added, load_dismissed, load_edits, load_overrides,
-    load_takeovers, restore_alert, load_trash, mission_records, restore_task,
+    load_takeovers, restore_alert, load_trash, mission_records, restore_task, summary_problems,
     toggle_done, trash_task,
 )
 
@@ -94,6 +94,8 @@ class AgentPicker(ModalScreen[None]):
     #box { width: 96%; max-width: 110; height: auto; max-height: 90%; border: round $accent;
            padding: 1 2; background: $panel; }
     SelectionList { height: auto; max-height: 30; }
+    #abuttons { height: auto; margin-top: 1; align-horizontal: right; }
+    #abuttons Button { margin-left: 2; }
     """
 
     def compose(self) -> ComposeResult:
@@ -115,6 +117,15 @@ class AgentPicker(ModalScreen[None]):
         with Vertical(id="box"):
             yield Label(f"Agents on Mission '{missions.info(mid)['name']}'   space: toggle · s: save · esc: cancel")
             yield SelectionList(*items)
+            with Horizontal(id="abuttons"):
+                yield Button("Cancel", id="cancel")
+                yield Button("Save", id="save", variant="primary")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "save":
+            self.action_save()
+        elif event.button.id == "cancel":
+            self.action_cancel()
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -779,6 +790,7 @@ class Board(App):
         if agents_sig != self._agents_sig:
             self._agents_sig = agents_sig
             self.records = {r["alias"]: r for r in mission_records(mid)}
+            self.problems = summary_problems(mid)
             self.inbox = messages.pending()
             self._render_agents()
         sig = self._mtimes([d / "missions.json", md / "graph.json", md / "agents.json", md / "trash.json",
@@ -823,6 +835,9 @@ class Board(App):
         left = Text.assemble((name, "bold"), f" · {len(self.records) - n_closed} agents"
                              + (f" ({n_closed} closed)" if n_closed else "")
                              + f" · {n_t} open · {n_done} done · {n_a} alerts")
+        n_bad = len(getattr(self, "problems", {}))
+        if n_bad:
+            left.append(f" · {n_bad} agent{'s' * (n_bad > 1)} without a summary", style="bold red")
         if self.sort_mode != "concern":
             left.append(f" · by {self.sort_mode}")
         if self.tag_filter is not None:
@@ -1175,7 +1190,8 @@ class Board(App):
             table.add_row(Text.assemble((alias, dim), (f" ✉{n}", "bold sky_blue1") if n else ""),
                           Text(r["workspace"], style=dim),
                           Text("closed", style="grey50 italic") if r.get("gone") else (r.get("agent_status") or "?"),
-                          Text(rec.get("phase", ""), style=dim), Text(rec.get("title", ""), style=dim), key=alias)
+                          Text("no summary", style="bold red") if alias in getattr(self, "problems", {})
+                          else Text(rec.get("phase", ""), style=dim), Text(rec.get("title", ""), style=dim), key=alias)
         if table.row_count:
             table.move_cursor(row=min(keep, table.row_count - 1))
 
@@ -1352,6 +1368,12 @@ class Board(App):
             "",
             "### Work items",
         ]
+        why = getattr(self, "problems", {}).get(alias)
+        if why:
+            err = r.get("summary_error") or {}
+            tries = f" ({err['attempts']} failed sync{'s' * (err['attempts'] > 1)})" if err.get("attempts") else ""
+            out[2:2] = [f"**No usable summary**{tries}: {why}. The board may be missing this agent's work. "
+                        "Spook retries on its next turn; r retries now.", ""]
         for w in rec.get("work_items", []):
             out.append(f"- {ICON.get(w['status'], ('?',))[0]} **{w['title']}**: {', '.join(w.get('projects', []))}")
             out += [f"    - needs: {n}" for n in w.get("needs", [])]
