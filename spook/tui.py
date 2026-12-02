@@ -220,8 +220,8 @@ class GotoConfirm(ModalScreen[str | None]):
                 yield Label("Prompt to type into its input box. It is NOT sent: you review it and press Enter.")
                 yield Static(Text(p["prompt"]), id="goto_prompt")
                 if p.get("pending_other"):
-                    yield Static(f"{r['alias']} still has the prompt for {p['pending_other']} typed and not sent. "
-                                 "Typing adds this one after it.", id="goto_warn")
+                    yield Static(f"{r['alias']} may still have the prompt for {p['pending_other']} typed and not "
+                                 "sent. Typing adds this one after it.", id="goto_warn")
             with Horizontal(id="goto_buttons"):
                 yield Button("Cancel", id="cancel")
                 yield Button("Just jump", id="jump")

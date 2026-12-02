@@ -239,10 +239,9 @@ for the agents:
   on its tasks. Choose **Type prompt & jump**, **Just jump** (focus the pane,
   type nothing) or **Cancel**. Cancel has focus, so a stray Enter does
   nothing, and `esc` cancels too. The prompt is never sent.
-  - If the agent is busy, or the same prompt is already typed and not sent,
-    the dialog says so and offers only Just jump.
-  - If a prompt for another task is still typed there, the dialog warns that
-    typing adds this one after it.
+  - If the agent is busy, the dialog says so and offers only Just jump.
+  - If spook typed a prompt there since the agent's last turn, the dialog
+    warns that typing adds this one after it, but still lets you type it.
   - On the Agents and Messages tabs, the prompt covers only what's waiting:
     unseen notes and messages.
 

@@ -243,10 +243,7 @@ def plan_prompt(record: dict, task: dict | None, owned: list[dict], graph: dict)
         # A prompt typed since the agent's last turn is still sitting in its input box.
         last = read_json(missions.mission_dir() / "typed_prompts.json", {}).get(pane_id)
         if last and last.get("transcript_size") == size and size != -1:
-            if last.get("task_id") == task["id"]:
-                plan["why_not"] = f"The prompt for {task['id']} is already typed in {record['alias']} and not sent yet."
-            else:
-                plan["pending_other"] = last.get("task_id")
+            plan["pending_other"] = last.get("task_id")  # A warning only; typing again is allowed.
         brief = write_brief(task, graph)
         prompt = (f"Let's work on spook task {task['id']}: {task['title']}. Read the brief at {brief}: it has "
                   f"the task, what it waits on, what's waiting on it, and what other agents are doing.")
