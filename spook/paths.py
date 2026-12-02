@@ -45,6 +45,10 @@ DEFAULT_CONFIG = {
     "agent_model": "sonnet",
     # Model for the cross-agent task/dependency graph.
     "graph_model": "sonnet",
+    # Model for the Chat tab, and how much of an agent's conversation it gets when it
+    # asks to read one.
+    "chat_model": "sonnet",
+    "chat_transcript_chars": 80_000,
     # Max characters of new conversation sent per analysis call.
     "digest_budget_chars": 120_000,
     # On first contact with a long conversation, how many budget-sized chunks

@@ -190,6 +190,7 @@ def _env() -> dict:
 
 
 last_call_id: str | None = None  # The latest call's activity id, to flag an unusable answer.
+last_call_cost: float = 0.0
 
 
 def claude_json(system: str, prompt: str, schema: dict, model: str, label: str) -> dict:
@@ -210,7 +211,7 @@ def claude_json(system: str, prompt: str, schema: dict, model: str, label: str) 
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, cwd=cwd, env=_env(),
     )
-    global last_call_id
+    global last_call_id, last_call_cost
     call_id = last_call_id = activity.record("call_start", label=label, model=model, pid=proc.pid, chars=len(prompt))
     t0 = time.time()
 
@@ -236,6 +237,7 @@ def claude_json(system: str, prompt: str, schema: dict, model: str, label: str) 
         duration_ms=res.get("duration_ms") or int((time.time() - t0) * 1000),
         cost=res.get("total_cost_usd"),
     )
+    last_call_cost = res.get("total_cost_usd") or 0.0
     log(f"claude {model} [{label}]: {res.get('duration_ms')}ms ${res.get('total_cost_usd', 0):.4f}")
     return res["structured_output"]
 

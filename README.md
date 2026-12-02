@@ -346,8 +346,30 @@ waiting), with ✉ counts on the recipient in the Agents tab and on the task.
 Press `g` on the message, or on the recipient, and spook types it into that
 agent's input box along with anything else it hasn't seen. It's typed, not
 sent: you read it and press Enter. Delivered messages stay in the tab, marked
-✓. `t` on a message discards it. Messages are one line each and, like
-notes, never given to spook's models.
+✓. `t` on a message discards it. Messages are one line each and are never
+given to spook's models.
+
+### Chat
+
+The **Chat** tab answers questions about the current Mission's board, e.g.
+"are all items deployed to dev?", "what's blocking T7?", "what is A3 waiting
+on from me?". Type in the box at the bottom and press Enter.
+
+- Each question goes to the model with the board as context. That covers
+  tasks, alerts, every agent's summary, your notes, tags and explicit
+  decisions, and the chat so far.
+- Answers cite task ids and agents, and say when the board doesn't know
+  something, such as a deploy nobody reported.
+- For detail, ask it to check an agent ("look at A3's conversation"). It can
+  also decide to do this when the summaries don't cover the question. Spook
+  then gives it a digest of up to 2 agents' conversations and asks again; the
+  answer says whose it read.
+- It has no tools: it can't run anything or change the board. It may suggest
+  keys or commands for you to use.
+- Each Mission keeps its own chat. `ctrl+l` clears it, after a confirm.
+- A question costs about $0.05–0.15 on a ~10-agent Mission, and more when
+  it reads a conversation. Each call shows in Activity as `[Mission] chat`.
+  Messages between agents are left out.
 
 ### Starting an agent for an unowned task
 
@@ -402,6 +424,8 @@ graph_model = "sonnet"          # cross-agent task graph
 digest_budget_chars = 120000    # max new conversation per call (~30k tokens)
 max_backfill_chunks = 3         # chunks read on first contact with a long conversation
 debounce_seconds = 3            # batch turn-ends that arrive together
+chat_model = "sonnet"           # the Chat tab
+chat_transcript_chars = 80000   # how much of an agent's conversation the chat gets when it reads one
 strip_api_key = true            # unset ANTHROPIC_API_KEY so claude uses your claude.ai login
 claude_timeout_seconds = 600
 ```
@@ -412,7 +436,8 @@ key in your environment instead.
 ## Cost and privacy
 
 - Each finished turn of an agent on a Mission costs one summary call, plus one
-  graph call per Mission it's on, of roughly 15–45 seconds each. The Activity tab shows API-rate cost per call. With
+  graph call per Mission it's on, of roughly 15–45 seconds each. Chat questions
+  are one call each (two when it reads an agent's conversation). The Activity tab shows API-rate cost per call. With
   your claude.ai login, the calls count against your plan rather than being
   billed.
 - Conversations of agents on a Mission are sent to Claude, the same service
@@ -447,6 +472,7 @@ Per Mission, in `missions/<id>/`:
 | `dismissed_alerts.json` | Alerts you dismissed, with a copy of each |
 | `takeovers.json` | Tasks moved off agents that closed, and to whom |
 | `messages.json` | Messages agents left for each other with `spook tell`, and when you delivered them |
+| `chat.json` | The Chat tab's conversation for this Mission |
 | `task_edits.json` | Task fields set with `spook task update` (kept by the model until released) |
 | `trash.json` | Trashed tasks, with a snapshot of each |
 | `status_overrides.json` | Statuses set by hand: by you with `c`, or by an agent with `spook task done/reopen` |
@@ -488,6 +514,7 @@ spook/
   activity.py       background call log
   launch.py         start an agent for a task; briefs; deliver notes on g
   notes.py          task notes and their delivery to agents
+  chat.py           the Chat tab: questions about the board, reading agents on request
   herdr.py          herdr CLI/socket helpers, docking
   tui.py            the Textual board
 ```

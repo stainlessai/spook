@@ -18,7 +18,7 @@ from textual.widgets import (
     TabbedContent, TabPane, TextArea, Tree,
 )
 
-from . import activity, herdr, launch, messages, missions, notes, tags
+from . import activity, chat, herdr, launch, messages, missions, notes, tags
 from .paths import read_json, state_dir, write_json
 from .worker import (
     delete_forever, dismiss_alert, live_agents, load_added, load_dismissed, load_edits, load_overrides,
@@ -606,6 +606,8 @@ class Board(App):
     #call_box { width: 50%; border-left: solid $primary-darken-2; padding: 0 1; }
     .narrow #calls { width: 100%; height: 60%; }
     .narrow #call_box { width: 100%; height: 40%; border-left: none; border-top: solid $primary-darken-2; }
+    #chat_log { height: 1fr; padding: 0 1; }
+    #chat_in { dock: bottom; }
     #detail_box, #agent_box { width: 50%; border-left: solid $primary-darken-2; padding: 0 1; }
     /* Docked in a narrow column: stack the list above the details. */
     .narrow .split { layout: vertical; }
@@ -633,6 +635,7 @@ class Board(App):
         Binding("t", "trash_task", "Trash"),
         Binding("u", "restore_task", "Restore"),
         Binding("X", "delete_forever", "Delete forever"),
+        Binding("ctrl+l", "chat_clear", "Clear chat"),
     ]
     HELP = [
         ("Everywhere", [
@@ -691,6 +694,11 @@ class Board(App):
              "pointing it at notes it hasn't seen on tasks it owns and messages other agents left for it "
              "(typed, not sent), or lets you just jump. ✉ shows how many messages are waiting."),
         ]),
+        ("Chat", [
+            ("type, enter", "Ask", "Ask about this Mission's board (tasks, alerts, agents' summaries, your notes). "
+             "Ask it to check an agent's conversation for detail. It can't change anything."),
+            ("ctrl+l", "Clear", "Clear this Mission's chat (asks first)."),
+        ]),
         ("Activity", [
             ("↑ ↓", "Inspect", "Select a background analysis call to see its timing, size, cost and errors."),
         ]),
@@ -745,6 +753,12 @@ class Board(App):
                         yield DataTable(id="calls", cursor_type="row")
                         with VerticalScroll(id="call_box"):
                             yield Markdown(id="call_detail")
+            with TabPane("Chat", id="tab_chat"):
+                with Vertical():
+                    with VerticalScroll(id="chat_log"):
+                        yield Markdown(id="chat_md")
+                    yield Input(placeholder="Ask about this Mission's board, e.g. are all items deployed to dev?  "
+                                            "(enter: send · ctrl+l: clear)", id="chat_in")
             with TabPane("Trash", id="tab_trash"):
                 with Horizontal(classes="split"):
                     yield DataTable(id="trash", cursor_type="row")
@@ -805,7 +819,7 @@ class Board(App):
 
     FOCUS_IN_TAB = {"tab_missions": "#missions", "tab_tasks": "#tree", "tab_agents": "#agents", "tab_activity": "#calls",
                     "tab_trash": "#trash", "tab_help": "#help_box",
-                    "tab_messages": "#msgs"}
+                    "tab_messages": "#msgs", "tab_chat": "#chat_in"}
 
     def _switch_tab(self, tab: str) -> None:
         # Move focus into the new tab first: if focus stays on a widget in the old tab,
@@ -837,6 +851,7 @@ class Board(App):
             self._selected_key = None
             self.show_hidden = False
             self.tag_filter = None  # Tags are per Mission.
+            self._render_chat()
         md = missions.mission_dir(mid)
         # Agent files change constantly during analysis; only redraw the tree when the graph does.
         agents_sig = self._mtimes([md / "agents.json", md / "messages.json", *sorted((d / "agents").glob("*.json"))])
@@ -1446,6 +1461,67 @@ class Board(App):
         """Ask first (Cancel focused, esc cancels); run then() only on yes."""
         self.push_screen(Confirm(message, yes, "error" if danger else "primary"),
                          lambda ok: then() if ok else None)
+
+    # ---------------------------------------------------------------- Chat tab
+
+    def _render_chat(self) -> None:
+        log = chat.load(getattr(self, "_mission", None))
+        out = []
+        for e in log:
+            when = time.strftime("%H:%M", time.localtime(e["at"]))
+            if e["role"] == "user":
+                out += [f"**You** · {when}", "", e["text"], ""]
+            elif e["role"] == "error":
+                out += [f"**spook** · {when} · _failed_", "", f"`{e['text'][:500]}`", ""]
+            else:
+                meta = [when] + ([f"read {', '.join(e['read'])}'s conversation"] if e.get("read") else []) + \
+                       ([f"${e['cost']:.2f}"] if e.get("cost") else [])
+                out += [f"**spook** · {' · '.join(meta)}", "", e["text"], "", "---", ""]
+        busy = getattr(self, "_chat_busy", None)
+        if busy:
+            out += [f"_{busy}…_"]
+        if not log and not busy:
+            out = ["_Ask anything about this Mission's board: what's left, what's blocked, what's deployed "
+                   "where, what an agent is waiting on. Answers come from the board and the agents' summaries; "
+                   "ask it to check an agent's conversation for detail. It can't change anything._"]
+        self.query_one("#chat_md", Markdown).update("\n".join(out))
+        self.query_one("#chat_log", VerticalScroll).scroll_end(animate=False)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id != "chat_in":
+            return
+        q = event.value.strip()
+        if not q:
+            return
+        if getattr(self, "_chat_busy", None):
+            self.notify("Still answering the last question", severity="warning")
+            return
+        event.input.value = ""
+        self._chat_busy = "thinking"
+        self._render_chat()
+        self._chat_ask(missions.active(), q)
+
+    @work(thread=True, exclusive=True, group="chat")
+    def _chat_ask(self, mid: str, question: str) -> None:
+        def progress(msg: str) -> None:
+            self._chat_busy = msg
+            self.call_from_thread(self._render_chat)
+        try:
+            chat.ask(mid, question, progress)
+        finally:
+            self._chat_busy = None
+            self.call_from_thread(self._render_chat)
+
+    def action_chat_clear(self) -> None:
+        if self.query_one(TabbedContent).active != "tab_chat" or getattr(self, "_chat_busy", None):
+            return
+        name = missions.info()["name"]
+
+        def go() -> None:
+            chat.clear()
+            self._render_chat()
+        self._confirm(f"Clear the chat for '{name}'?\n\nThe conversation is deleted; the board isn't touched.",
+                      "Clear chat", go, danger=True)
 
     def action_quit(self) -> None:
         where = "this pane" if os.environ.get("HERDR_PANE_ID") else "the popup"
