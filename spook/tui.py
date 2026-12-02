@@ -1470,7 +1470,7 @@ class Board(App):
         for e in log:
             when = time.strftime("%H:%M", time.localtime(e["at"]))
             if e["role"] == "user":
-                out += [f"**You** · {when}", "", e["text"], ""]
+                out += [f"**You** · {when}", "", *[f"> {line}" for line in e["text"].splitlines()], ""]
             elif e["role"] == "error":
                 out += [f"**spook** · {when} · _failed_", "", f"`{e['text'][:500]}`", ""]
             else:
@@ -1497,17 +1497,19 @@ class Board(App):
             self.notify("Still answering the last question", severity="warning")
             return
         event.input.value = ""
+        mid = missions.active()
+        chat.add_question(mid, q)  # Show the question right away.
         self._chat_busy = "thinking"
         self._render_chat()
-        self._chat_ask(missions.active(), q)
+        self._chat_ask(mid)
 
     @work(thread=True, exclusive=True, group="chat")
-    def _chat_ask(self, mid: str, question: str) -> None:
+    def _chat_ask(self, mid: str) -> None:
         def progress(msg: str) -> None:
             self._chat_busy = msg
             self.call_from_thread(self._render_chat)
         try:
-            chat.ask(mid, question, progress)
+            chat.answer(mid, progress)
         finally:
             self._chat_busy = None
             self.call_from_thread(self._render_chat)

@@ -128,13 +128,23 @@ def _history(log: list[dict]) -> str:
     return "\n\n".join(f"{'HUMAN' if e['role'] == 'user' else 'YOU'}: {e['text']}" for e in turns) or "(none)"
 
 
+def add_question(mission: str, question: str) -> None:
+    """Record the human's question (shown right away); answer() then answers it."""
+    _append(mission, {"role": "user", "text": question})
+
+
 def ask(mission: str, question: str, progress=lambda msg: None) -> dict:
-    """Ask a question about the board. Appends the question and the answer (or the error)
-    to the Mission's chat. Returns the answer entry."""
+    add_question(mission, question)
+    return answer(mission, progress)
+
+
+def answer(mission: str, progress=lambda msg: None) -> dict:
+    """Answer the chat's latest question. Appends the answer (or the error) and returns it."""
     cfg = load_config()
     name = missions.info(mission)["name"]
-    history = _history(load(mission))
-    _append(mission, {"role": "user", "text": question})
+    log = load(mission)
+    question = log[-1]["text"] if log and log[-1]["role"] == "user" else ""
+    history = _history(log[:-1])
     try:
         base = "\n\n".join([board_context(mission), "# Chat so far", history, "# Question", question])
         out = analyze.claude_json(SYSTEM, base, SCHEMA, cfg["chat_model"], f"[{name}] chat")
