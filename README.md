@@ -106,12 +106,13 @@ herdr server reload-config
 
 Keys that change something ask first: `c`, `t`, `u`, `x`, `X`, `r`, `g`, `a`,
 `q`/`esc` and Mission delete. Cancel has focus, so a stray Enter does
-nothing, and `esc` cancels. Keys that only change the view (`s`, `d`, `?`,
+nothing, and `esc` cancels. Keys that only change the view (`s`, `d`, `v`, `?`,
 arrows, tabs) don't ask.
 
 | Key | Action |
 | --- | --- |
 | `?` | Open the Help tab (again to go back) |
+| `v` | Show or hide the detail pane on every tab that has one; the list takes the whole tab (remembered) |
 | `m` | Go to the Missions tab |
 | `enter` | Missions tab: make the selected Mission current and show its tasks |
 | `n` | Missions tab: new Mission (on the Tasks tab, `n` is notes) |

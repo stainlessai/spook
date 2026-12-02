@@ -613,6 +613,11 @@ class Board(App):
     .narrow .split { layout: vertical; }
     .narrow #tree, .narrow #agents { width: 100%; height: 55%; }
     .narrow #detail_box, .narrow #agent_box { width: 100%; height: 45%; border-left: none; border-top: solid $primary-darken-2; }
+    /* v hides every split's detail pane; the list takes the whole tab. Last, so it wins over .narrow. */
+    .nodetail #detail_box, .nodetail #agent_box, .nodetail #msg_box, .nodetail #call_box,
+    .nodetail #trash_box, .nodetail #mission_box { display: none; }
+    .nodetail #tree, .nodetail #agents, .nodetail #msgs, .nodetail #calls, .nodetail #trash,
+    .nodetail #missions { width: 100%; height: 100%; }
     """
     NARROW_COLS = 110
     BINDINGS = [
@@ -636,11 +641,14 @@ class Board(App):
         Binding("u", "restore_task", "Restore"),
         Binding("X", "delete_forever", "Delete forever"),
         Binding("ctrl+l", "chat_clear", "Clear chat"),
+        Binding("v", "toggle_details", "Details"),
     ]
     HELP = [
         ("Everywhere", [
             ("?", "Help", "Open this tab; press again to go back."),
             ("q / esc", "Close", "Close the board (asks first). Analysis keeps running in the background."),
+            ("v", "Details", "Show or hide the detail pane on every tab with one (Tasks, Agents, Messages, "
+             "Activity, Trash, Missions). The list then takes the whole tab. Remembered across restarts."),
             ("", "Confirms", "Keys that change something (c t u x X r g a q, Mission delete) ask first. Cancel "
              "has focus, so Enter alone does nothing; esc cancels. View keys (s d ? arrows) don't ask."),
             ("r", "Re-analyze", "Re-read every agent on a Mission and rebuild the task graphs now (asks first: it costs model calls)."),
@@ -783,6 +791,7 @@ class Board(App):
         self.trash: dict = {}
         self.calls: list[dict] = []
         self.screen.set_class(self.size.width < self.NARROW_COLS, "narrow")
+        self.screen.set_class(not read_json(state_dir() / "board_prefs.json", {}).get("details", True), "nodetail")
         self._register_pane(True)
         self.poll()
         self.set_interval(1, self.poll)
@@ -1209,6 +1218,18 @@ class Board(App):
             node = tree.root.add(label, data=("owner", o or ""), expand=True)
             for t in sorted(items, key=order):
                 node.add_leaf(self._task_label(t, by_id), data=("task", t["id"]))
+
+    def action_toggle_details(self) -> None:
+        if self.query_one(TabbedContent).active in ("tab_chat", "tab_help"):
+            return
+        show = self.screen.has_class("nodetail")
+        self.screen.set_class(not show, "nodetail")
+        p = state_dir() / "board_prefs.json"
+        write_json(p, {**read_json(p, {}), "details": show})
+        # Don't leave focus on a pane that just disappeared.
+        tab = self.query_one(TabbedContent).active
+        if not show and self.focused is not None and self.focused.id and self.focused.id.endswith("_box"):
+            self.query_one(self.FOCUS_IN_TAB[tab]).focus()
 
     def action_cycle_sort(self) -> None:
         if self.query_one(TabbedContent).active != "tab_tasks":
