@@ -23,7 +23,7 @@ from .paths import read_json, state_dir, write_json
 from .worker import (
     delete_forever, dismiss_alert, live_agents, load_added, load_dismissed, load_edits, load_overrides,
     load_takeovers, restore_alert, load_trash, mission_records, restore_task, summary_problems,
-    toggle_done, trash_task,
+    parse_priority, toggle_done, trash_task, update_task,
 )
 
 # Keyed by status, plus the two derived groups (unowned, waiting): on the board a
@@ -40,7 +40,7 @@ ICON = {
 # Task sort modes, cycled with `s`. "concern" is the grouped tree; "status" groups
 # by what needs attention, most urgent first; "dependencies" nests each task's
 # dependencies under it.
-SORT_MODES = ("concern", "status", "dependencies", "tags", "owner")
+SORT_MODES = ("concern", "status", "priority", "dependencies", "tags", "owner")
 STATUS_GROUPS = [
     ("blocked", "Blocked", "red"),
     ("unowned", "Unowned", "magenta"),
@@ -51,6 +51,17 @@ STATUS_GROUPS = [
     ("dropped", "Dropped", "grey50"),
 ]
 SEV = {"critical": ("‼", "bold red"), "warn": ("!", "yellow"), "info": ("i", "blue")}
+
+
+def _prio(t: dict) -> int:
+    """Sort key: P0 first, tasks without a priority after every prioritized one."""
+    p = t.get("priority")
+    return p if isinstance(p, int) else 1 << 30
+
+
+def _prio_badge(p: int) -> tuple[str, str]:
+    """(text, style) for a priority: P0 in reverse red, P1 yellow, lower dim."""
+    return f" P{p} ", ("bold white on red" if p == 0 else "bold yellow" if p == 1 else "grey62")
 
 
 def _task_num(tid: str) -> tuple:
@@ -580,6 +591,62 @@ class Confirm(ModalScreen[bool]):
         self.dismiss(False)
 
 
+class PriorityEditor(ModalScreen[dict | None]):
+    """p: set or clear a task's priority. Dismisses {"value": int | None}, or None on cancel."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    DEFAULT_CSS = """
+    PriorityEditor { align: center middle; }
+    #prio_box { width: 96%; max-width: 80; height: auto; border: round $accent; padding: 1 2; background: $panel; }
+    #prio_box Label { margin-top: 1; color: $text-muted; }
+    #prio_err { color: $error; height: auto; }
+    #prio_buttons { height: auto; margin-top: 1; align-horizontal: right; }
+    #prio_buttons Button { margin-left: 2; }
+    """
+
+    def __init__(self, task: dict) -> None:
+        super().__init__()
+        self.task_ = task
+
+    def compose(self) -> ComposeResult:
+        cur = self.task_.get("priority")
+        with Vertical(id="prio_box"):
+            yield Static(f"Priority of {self.task_['id']}: {self.task_['title']}", classes="bold")
+            yield Label("0 (P0) is the highest: drop everything, use it rarely. Then 1, 2, ... "
+                        "Leave empty for no priority. The analysis sees it but never changes it.")
+            yield Input(value="" if cur is None else str(cur), placeholder="e.g. 1", id="prio_in")
+            yield Static("", id="prio_err")
+            with Horizontal(id="prio_buttons"):
+                yield Button("Cancel", id="cancel")
+                yield Button("Save", id="save", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#prio_in", Input).focus()
+
+    def _save(self) -> None:
+        text = self.query_one("#prio_in", Input).value.strip()
+        if not text:
+            self.dismiss({"value": None})
+            return
+        value = parse_priority(text)
+        if value is None:
+            self.query_one("#prio_err", Static).update("A whole number from 0 up (2 or P2).")
+            return
+        self.dismiss({"value": value})
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self._save()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "save":
+            self._save()
+        else:
+            self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class Board(App):
     TITLE = "spook"
     AUTO_FOCUS = "#tree"
@@ -632,6 +699,7 @@ class Board(App):
         Binding("a", "assign", "Start agent"),
         Binding("c", "close_task", "Done"),
         Binding("n", "notes", "Notes"),
+        Binding("p", "priority", "Priority"),
         Binding("number_sign", "tags", "Tags"),
         Binding("f", "tag_filter", "Filter"),
         Binding("s", "cycle_sort", "Sort"),
@@ -649,7 +717,7 @@ class Board(App):
             ("q / esc", "Close", "Close the board (asks first). Analysis keeps running in the background."),
             ("v", "Details", "Show or hide the detail pane on every tab with one (Tasks, Agents, Messages, "
              "Activity, Trash, Missions). The list then takes the whole tab. Remembered across restarts."),
-            ("", "Confirms", "Keys that change something (c t u x X r g a q, Mission delete) ask first. Cancel "
+            ("", "Confirms", "Keys that change something (c t u x X r g a q, Mission delete) ask first; n # p open an editor with Save and Cancel. Cancel "
              "has focus, so Enter alone does nothing; esc cancels. View keys (s d ? arrows) don't ask."),
             ("r", "Re-analyze", "Re-read every agent on a Mission and rebuild the task graphs now (asks first: it costs model calls)."),
             ("m", "Missions", "Go to the Missions tab."),
@@ -667,10 +735,11 @@ class Board(App):
         ("Tasks", [
             ("↑ ↓ / enter", "Move / fold", "Move through concerns, tasks and alerts; enter folds a group."),
             ("s", "Sort", "Cycle how tasks are grouped: by concern; by status (blocked, unowned, "
-             "in progress, waiting on dependencies, open, done, dropped); or as a dependency tree, "
+             "in progress, waiting on dependencies, open, done, dropped); by priority (P0, P1, ..., then "
+             "none); or as a dependency tree, "
              "each task with the tasks it depends on beneath it; or by your tags (a task with "
              "several tags shows under each, untagged ones last); or by owner agent (a task with "
-             "several owners shows under each, unowned ones last)."),
+             "several owners shows under each, unowned ones last). Within a group, higher priorities come first."),
             ("g", "Jump to agent", "Jump to the agent that owns the task. A dialog shows the prompt it would "
              "type, pointing the agent at the task's brief and notes it hasn't seen: Type prompt & jump, Just "
              "jump, or Cancel (focused; esc too). Typed, not sent; only when the agent is idle. On an unowned "
@@ -679,6 +748,9 @@ class Board(App):
             ("c", "Done / reopen", "Mark the task done by hand, or reopen a done task. Again to undo. Your call wins over the model."),
             ("c / t on an alert", "Dismiss", "Set the alert aside. It moves to 'Dismissed' under Alerts, and the "
              "model is told not to raise it again unless something new happens. u on a dismissed one restores it."),
+            ("p", "Priority", "Set the task's priority: 0 (P0, highest: drop everything, rarely used), then "
+             "1, 2, ... Empty clears it. P0 shows in red and is counted on the status line. Agents can "
+             "set it too (`spook task update T3 --priority 1`). The analysis sees it but never changes it."),
             ("n", "Notes", "Add or delete notes on the task. The analysis uses them on the next "
              "rebuild, and agents working on the task get them (a, g)."),
             ("#", "Tags", "Add your own one-word tags to the task. Existing tags are suggested as you type "
@@ -912,6 +984,11 @@ class Board(App):
         left = Text.assemble((name, "bold"), f" · {len(self.records) - n_closed} agents"
                              + (f" ({n_closed} closed)" if n_closed else "")
                              + f" · {n_t} open · {n_done} done · {n_a} alerts")
+        n_p0 = len([x for x in g.get("tasks", []) if x.get("priority") == 0
+                    and x["status"] not in ("done", "dropped") and not x.get("departed")])
+        if n_p0:
+            left.append(" · ")
+            left.append(f" {n_p0} P0 ", style="bold white on red")
         n_bad = len(getattr(self, "problems", {}))
         if n_bad:
             left.append(f" · {n_bad} agent{'s' * (n_bad > 1)} without a summary", style="bold red")
@@ -1000,7 +1077,12 @@ class Board(App):
         title_style = "grey62" if finished else ""
         if t["id"] in self.hidden:
             title_style = "grey42 italic"
-        txt = Text.assemble((f"{icon} ", f"bold {color}"), (f"{t['id']} ", "bold"), (t["title"], title_style))
+        txt = Text.assemble((f"{icon} ", f"bold {color}"), (f"{t['id']} ", "bold"))
+        if isinstance(t.get("priority"), int):
+            badge, style = _prio_badge(t["priority"])
+            txt.append(badge, style="grey50" if finished else style)
+            txt.append(" ")
+        txt.append(t["title"], style=title_style)
         if t.get("projects"):
             txt.append(f"  · {', '.join(t['projects'])}", style="grey62")
         if self.sort_mode != "concern":
@@ -1065,6 +1147,8 @@ class Board(App):
         self._concern_names = {k: c["name"] for k, c in concerns.items()}
         if self.sort_mode == "status":
             self._render_by_status(tree, tasks, by_id)
+        elif self.sort_mode == "priority":
+            self._render_by_priority(tree, tasks, by_id)
         elif self.sort_mode == "dependencies":
             self._render_by_dependencies(tree, tasks, by_id)
         elif self.sort_mode == "tags":
@@ -1101,7 +1185,7 @@ class Board(App):
             if c.get("crosscutting"):
                 label.append("  crosscutting", style="cyan italic")
             node = tree.root.add(label, data=("concern", c["id"]), expand=True)
-            for t in sorted(items, key=lambda t: (list(ICON).index(self._status_group(t, by_id)), _task_num(t["id"]))):
+            for t in sorted(items, key=lambda t: (_prio(t), list(ICON).index(self._status_group(t, by_id)), _task_num(t["id"]))):
                 node.add_leaf(self._task_label(t, by_id), data=("task", t["id"]))
 
     def _icon(self, t: dict, by_id: dict) -> tuple[str, str]:
@@ -1130,7 +1214,25 @@ class Board(App):
                 continue
             label = Text.assemble((f"{name} ", f"bold {color}"), (f"({len(items)})", "grey62"))
             node = tree.root.add(label, data=("status", gid), expand=True)
-            for t in sorted(items, key=lambda t: _task_num(t["id"])):
+            for t in sorted(items, key=lambda t: (_prio(t), _task_num(t["id"]))):
+                node.add_leaf(self._task_label(t, by_id), data=("task", t["id"]))
+
+    def _render_by_priority(self, tree, tasks, by_id) -> None:
+        """One group per priority, P0 first; tasks without one last."""
+        groups: dict[int | None, list] = {}
+        for t in tasks:
+            groups.setdefault(t["priority"] if isinstance(t.get("priority"), int) else None, []).append(t)
+        for p in sorted(x for x in groups if x is not None) + ([None] if None in groups else []):
+            items = groups[p]
+            if p is None:
+                label = Text("No priority ", style="bold grey62")
+            else:
+                badge, style = _prio_badge(p)
+                label = Text(badge, style=style if p < 2 else "bold")
+                label.append(" ")
+            label.append(f"({len(items)})", style="grey62")
+            node = tree.root.add(label, data=("priority", "" if p is None else str(p)), expand=True)
+            for t in sorted(items, key=lambda t: (list(ICON).index(self._status_group(t, by_id)), _task_num(t["id"]))):
                 node.add_leaf(self._task_label(t, by_id), data=("task", t["id"]))
 
     def _render_by_dependencies(self, tree, tasks, by_id) -> None:
@@ -1140,7 +1242,7 @@ class Board(App):
         visible = {t["id"]: t for t in tasks}
         deps = {tid: [d for d in t.get("depends_on", []) if d in visible and d != tid] for tid, t in visible.items()}
         needed = {d for ds in deps.values() for d in ds}
-        order = lambda tid: (list(ICON).index(self._status_group(visible[tid], by_id)), _task_num(tid))
+        order = lambda tid: (_prio(visible[tid]), list(ICON).index(self._status_group(visible[tid], by_id)), _task_num(tid))
         shown: set[str] = set()
 
         def add(parent, tid, path):
@@ -1183,7 +1285,7 @@ class Board(App):
         for t in tasks:
             for tg in task_tags.get(t["id"]) or [None]:
                 groups.setdefault(tg, []).append(t)
-        order = lambda t: (list(ICON).index(self._status_group(t, by_id)), _task_num(t["id"]))
+        order = lambda t: (_prio(t), list(ICON).index(self._status_group(t, by_id)), _task_num(t["id"]))
         names = sorted((g for g in groups if g), key=str.lower) + ([None] if None in groups else [])
         for tg in names:
             items = groups[tg]
@@ -1199,7 +1301,7 @@ class Board(App):
         for t in tasks:
             for o in t.get("owners") or [None]:
                 groups.setdefault(o, []).append(t)
-        order = lambda t: (list(ICON).index(self._status_group(t, by_id)), _task_num(t["id"]))
+        order = lambda t: (_prio(t), list(ICON).index(self._status_group(t, by_id)), _task_num(t["id"]))
         names = sorted((o for o in groups if o), key=_task_num) + ([None] if None in groups else [])
         for o in names:
             items = groups[o]
@@ -1336,6 +1438,11 @@ class Board(App):
             ts = [t for t in g.get("tasks", []) if (key in task_tags.get(t["id"], []) if key else not task_tags.get(t["id"]))]
             md.update(f"## {'#' + key if key else 'Untagged'}\n\n" + "\n".join(
                 f"- {self._icon(t, by_id)[0]} **{t['id']}**: {t['title']}" for t in sorted(ts, key=lambda t: _task_num(t["id"]))))
+        elif kind == "priority":
+            ts = [t for t in g.get("tasks", []) if (t.get("priority") == int(key) if key
+                                                     else not isinstance(t.get("priority"), int))]
+            md.update(f"## {'P' + key if key else 'No priority'}\n\n" + "\n".join(
+                f"- {self._icon(t, by_id)[0]} **{t['id']}**: {t['title']}" for t in sorted(ts, key=lambda t: _task_num(t["id"]))))
         elif kind == "deps":
             md.update("## No dependencies\n\nTasks that neither depend on another task on the board "
                       "nor are depended on.")
@@ -1356,6 +1463,12 @@ class Board(App):
         else:
             md.update("")
 
+    def _prio_md(self, t: dict) -> str:
+        e = getattr(self, "edits", {}).get(t["id"], {}).get("priority")
+        who = ("you" if not e.get("by") else self._owner_label(e["by"])) if e else "?"
+        line = f"**Priority**: P{t['priority']}" + (f" (set by {who} {_ago(e['at'])}; p to change)" if e else "")
+        return line + ("  \n**P0: highest priority, drop everything.**" if t["priority"] == 0 else "")
+
     def _task_md(self, t: dict, by_id: dict) -> str:
         blocks = [x for x in by_id.values() if t["id"] in x.get("depends_on", [])]
         out = [
@@ -1363,6 +1476,7 @@ class Board(App):
             f"**Status**: {t['status']}  ·  **Projects**: {', '.join(t.get('projects', [])) or '—'}",
             "",
             f"**Owners**: {', '.join(self._owner_label(o) for o in t.get('owners', [])) or '_unowned_'}",
+            *(["", self._prio_md(t)] if isinstance(t.get("priority"), int) else []),
             *(["", f"**Tags**: {' '.join('#' + x for x in getattr(self, 'task_tags', {}).get(t['id'], []))}"]
               if getattr(self, "task_tags", {}).get(t["id"]) else []),
             "",
@@ -1396,7 +1510,7 @@ class Board(App):
             src = ", ".join(tk["from"])
             out += ["", f"_Taken over by {self._owner_label(tk['to'])} from {src} (closed) {_ago(tk['at'])}_"
                         if tk.get("to") else f"_Unowned since {src} closed ({_ago(tk['at'])})_"]
-        ed = getattr(self, "edits", {}).get(t["id"])
+        ed = {f: e for f, e in getattr(self, "edits", {}).get(t["id"], {}).items() if f != "priority"}
         if ed:
             who = sorted({self._owner_label(e["by"]) if e.get("by") else "you" for e in ed.values()})
             names = ", ".join(f.replace("depends_on", "dependencies") for f in ed)
@@ -2003,6 +2117,28 @@ class Board(App):
             self.notify("Select a task first", severity="warning")
             return
         self.push_screen(NotesEditor(task), lambda _: self.poll())
+
+    def action_priority(self) -> None:
+        if self.query_one(TabbedContent).active != "tab_tasks":
+            return
+        task = self._selected_task()
+        if not task:
+            self.notify("Select a task first", severity="warning")
+            return
+
+        def done(res: dict | None) -> None:
+            if res is None or res["value"] == task.get("priority"):
+                return
+            mid = missions.active()
+            if res["value"] is None:
+                update_task(mid, task["id"], {}, ["priority"], None)
+                self.notify(f"{task['id']}: priority cleared")
+            else:
+                update_task(mid, task["id"], {"priority": res["value"]}, [], None)
+                self.notify(f"{task['id']}: P{res['value']}")
+            self.poll()
+
+        self.push_screen(PriorityEditor(task), done)
 
     def action_tag_filter(self) -> None:
         if self.query_one(TabbedContent).active != "tab_tasks":

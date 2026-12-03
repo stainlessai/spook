@@ -33,6 +33,8 @@ tags and explicit decisions, and the chat so far. Rules:
 would settle it: which agent to ask, or what the human could check.
 - You can't take actions. You may suggest them: `c` marks a task done, `g` jumps to an agent \
 and types a prompt, `n` adds a note, `spook task add/update` from an agent.
+- A task's `priority` is set by people: 0 (P0) is the highest (drop everything), then 1, 2, ...; \
+tasks without one come after. Weigh it when asked what matters or what's next.
 - Be brief and concrete. Markdown is fine: short lists, no big headings.
 - If answering properly needs an agent's actual conversation (the human asks for detail, or the \
 records don't cover it but an agent's conversation likely does), list those agents in \

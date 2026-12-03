@@ -162,6 +162,10 @@ dependencies from the records, and merge other agents' matching work into it rat
 creating a duplicate.
 - "Task fields set explicitly" were set by the human or an agent with `spook task update`. Keep \
 each listed field at that value (`concern` is a concern name). Other fields of those tasks are yours.
+- A task's `priority` (0 = P0, the highest and rarely used: drop everything; then 1, 2, ...) is \
+set only by the human or an agent with `spook task update`; you never set or change it. Use it to \
+judge what matters: raise an alert when a P0 or P1 task has no owner, is blocked, or waits on \
+unfinished work nobody is moving.
 - "Notes from the human" are the human's comments on a task: authoritative context. Use them \
 for that task's status, owners, dependencies, detail and alerts, and for related tasks they \
 mention (newest note wins when they disagree). They don't override trash, explicit statuses, \

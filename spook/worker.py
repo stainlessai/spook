@@ -366,7 +366,15 @@ def _concern_id(g: dict, concern: str) -> str:
     return cid
 
 
-EDITABLE = ("title", "detail", "concern", "owners", "depends_on")
+EDITABLE = ("title", "detail", "concern", "owners", "depends_on", "priority")
+# Only people set a priority (P0 highest); the model never does.
+HUMAN_ONLY = ("priority",)
+
+
+def parse_priority(text) -> int | None:
+    """"2", "P2" or 2 -> 2; None when it isn't a whole number from 0 up."""
+    t = str(text).strip().upper().removeprefix("P")
+    return int(t) if t.isdigit() else None
 
 
 def load_edits(mission: str | None = None) -> dict[str, dict]:
@@ -397,6 +405,8 @@ def update_task(mission: str, task_id: str, changes: dict, release: list[str], b
         mine = edits.setdefault(task_id, {})
         for f in release:
             mine.pop(f, None)
+            if f in HUMAN_ONLY:  # Nobody else would ever clear it.
+                task.pop(f, None)
         for f, v in changes.items():
             mine[f] = {"value": v, "by": by, "at": time.time()}
         if not mine:
@@ -775,7 +785,10 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
                 kept.append(t)
             t["title"] = a["title"]
             t["depends_on"] = list(dict.fromkeys(a.get("depends_on", []) + t.get("depends_on", [])))
-        # Fields set with `spook task update` win too.
+        # Fields set with `spook task update` win too. Priorities come only from there.
+        for t in kept:
+            for f in HUMAN_ONLY:
+                t.pop(f, None)
         _apply_edits(kept, graph, load_edits(mid))
         # Dismissed alerts stay dismissed (including ones dismissed while the model ran).
         dis = load_dismissed(mid)

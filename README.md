@@ -106,7 +106,8 @@ herdr server reload-config
 
 Keys that change something ask first: `c`, `t`, `u`, `x`, `X`, `r`, `g`, `a`,
 `q`/`esc` and Mission delete. Cancel has focus, so a stray Enter does
-nothing, and `esc` cancels. Keys that only change the view (`s`, `d`, `v`, `?`,
+nothing, and `esc` cancels. `n`, `#` and `p` open an editor with Save and
+Cancel instead. Keys that only change the view (`s`, `d`, `v`, `?`,
 arrows, tabs) don't ask.
 
 | Key | Action |
@@ -124,7 +125,8 @@ arrows, tabs) don't ask.
 | `a` | Start an agent for the selected task |
 | `c` | Mark the selected task done by hand, or reopen a done task (again to undo). On an alert: dismiss it |
 | `n` | Add or delete notes on the selected task |
-| `s` | Cycle the task sort: by concern; by status (blocked, unowned, in progress, waiting on dependencies, open, done, dropped); as a dependency tree (each task with the tasks it depends on beneath it); by your tags (a task with several tags shows under each, untagged ones last); or by owner agent (a task with several owners shows under each, unowned ones last) |
+| `p` | Set the selected task's priority (P0 highest; empty clears it) |
+| `s` | Cycle the task sort: by concern; by status (blocked, unowned, in progress, waiting on dependencies, open, done, dropped); by priority (P0, P1, ..., then none); as a dependency tree (each task with the tasks it depends on beneath it); by your tags (a task with several tags shows under each, untagged ones last); or by owner agent (a task with several owners shows under each, unowned ones last). Within a group, higher priorities come first |
 | `#` | Tag the task: one-word tags of your own, with existing tags suggested as you type |
 | `f` | Show only the tasks with one of your tags, or untagged ones (`f` again to change or clear) |
 | `x` | Hide the selected completed task (on a hidden one: unhide it) |
@@ -267,6 +269,22 @@ using. The status line shows the filter. Press `f` again and pick "All tasks"
 to clear it. Switching Missions clears it too. `s` also cycles to a view
 grouped by tag.
 
+### Priority
+
+Press `p` on a task to give it a priority: a whole number, where 0 (P0) is
+the highest and means drop everything. Use it rarely. After that come 1, 2
+and so on, with no upper limit. Leave the box empty to clear it. Agents can
+set it too, with `spook task update T7 --priority 1`.
+
+- The badge sits after the task's id. P0 is white on red, P1 is yellow and
+  lower priorities are dim. The status line counts open P0 tasks in red.
+- Every sort orders tasks by priority within a group, and `s` also cycles to
+  a view grouped by priority, with unprioritized tasks last.
+- Only people and agents set priorities. The graph model sees them and may
+  raise an alert when a P0 or P1 task has no owner or is stuck, but it never
+  sets or changes one. The chat sees them too.
+- The task's details show the priority and who set it.
+
 ### Hiding, trash and delete
 
 - **Hide** (`x`) is for completed tasks you don't need to see. It's a display
@@ -290,8 +308,9 @@ Agents can put a task on the board themselves, so you can just tell one
 spook task add "Rotate the staging keys" --depends T3 --concern billing-api --detail "after the cutover"
 spook task done T7                      # mark it done (spook task reopen T7 to undo)
 spook task update T7 --status blocked --add-depends T12 --owners A3
+spook task update T7 --priority 1       # P1; 0 (P0) is the highest
 spook task update T7 --release status   # hand a field back to the model
-spook task list                         # ids, statuses, owners, dependencies
+spook task list                         # ids, statuses, priorities, owners, dependencies
 ```
 
 - Without `--mission`, the task goes on every Mission the calling agent's pane
@@ -308,10 +327,11 @@ spook task list                         # ids, statuses, owners, dependencies
   raises an alert if later work contradicts it. The board shows who set it,
   and `c` on the board overrides an agent's choice.
 - `spook task update ID` sets any of `--title`, `--detail`, `--status`,
-  `--concern`, `--owners` and the dependencies (`--depends` replaces them,
-  `--add-depends` and `--remove-depends` adjust them). Like a manual status,
+  `--concern`, `--owners`, `--priority` and the dependencies (`--depends`
+  replaces them, `--add-depends` and `--remove-depends` adjust them). Like a manual status,
   the model keeps what was set, and the task's details on the board say who
-  set it. `--release title,depends,...` hands fields back to the model.
+  set it. `--release title,depends,...` hands fields back to the model
+  (`--release priority` clears the priority).
   Unknown task or agent ids are ignored, with a warning.
 
 `spook install-cli` writes a small `spook` command to `~/.local/bin` so agents
@@ -474,7 +494,7 @@ Per Mission, in `missions/<id>/`:
 | `takeovers.json` | Tasks moved off agents that closed, and to whom |
 | `messages.json` | Messages agents left for each other with `spook tell`, and when you delivered them |
 | `chat.json` | The Chat tab's conversation for this Mission |
-| `task_edits.json` | Task fields set with `spook task update` (kept by the model until released) |
+| `task_edits.json` | Task fields set with `spook task update` or `p` (kept by the model until released), including priorities |
 | `trash.json` | Trashed tasks, with a snapshot of each |
 | `status_overrides.json` | Statuses set by hand: by you with `c`, or by an agent with `spook task done/reopen` |
 | `task_notes.json` | Your notes on tasks |

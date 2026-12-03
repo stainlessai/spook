@@ -19,11 +19,13 @@
   task reopen TASK [--mission ID]  reopen a done task
   task update TASK [--title T] [--detail T] [--status S] [--concern NAME] [--owners A1,A2]
                    [--depends T3,T4 | --add-depends T5 | --remove-depends T3]
-                   [--release FIELD,...] [--mission ID]
+                   [--priority N] [--release FIELD,...] [--mission ID]
                        set fields; the model keeps them until released (--release hands
-                       title, detail, status, concern, owners or depends back to the model)
+                       title, detail, status, concern, owners or depends back to the model,
+                       and clears priority). Priority: 0 (P0) is highest and means drop
+                       everything; use it rarely. Then 1, 2, ... Only people and agents set it.
   task list [--mission ID]
-                       the Mission's tasks: id, status, owners, title, dependencies
+                       the Mission's tasks: id, status, priority, owners, title, dependencies
   tell AGENT TEXT [--task TASK] [--mission ID]
                        leave a message for another agent (A4). Not sent: the human sees it
                        on the board and delivers it (g types it into the agent, unsent).
@@ -47,7 +49,7 @@ from .paths import log, read_json, state_dir
 from .analyze import STATUS
 from .worker import (
     FINISHED, mark_gone, reassign_closed, add_task, enqueue, live_agents, mission_records, rebuild_graph, release_status, run_worker,
-    set_task_status, update_task,
+    parse_priority, set_task_status, update_task,
 )
 
 
@@ -231,7 +233,8 @@ def cmd_task(argv: list[str]) -> None:
             print(f"# {missions.info(mid)['name']}")
             for t in g.get("tasks", []):
                 deps = f"  <- {', '.join(t['depends_on'])}" if t.get("depends_on") else ""
-                print(f"{t['id']:>5}  {t['status']:<11} {','.join(t.get('owners', [])) or '-':<8} {t['title']}{deps}")
+                p = f"P{t['priority']}" if t.get("priority") is not None else "-"
+                print(f"{t['id']:>5}  {t['status']:<11} {p:<4} {','.join(t.get('owners', [])) or '-':<8} {t['title']}{deps}")
     else:
         sys.exit(__doc__)
 
@@ -250,9 +253,14 @@ def cmd_task_update(tid: str, argv: list[str]) -> None:
     fields = {"--title": "title", "--detail": "detail", "--concern": "concern"}
     release = [x.strip().lower() for x in (_opt(argv, "--release") or "").split(",") if x.strip()]
     release = ["depends_on" if x in ("depends", "depends_on") else x for x in release]
-    bad = [x for x in release if x not in ("title", "detail", "status", "concern", "owners", "depends_on")]
+    bad = [x for x in release if x not in ("title", "detail", "status", "concern", "owners", "depends_on", "priority")]
     if bad:
-        sys.exit(f"can't release {', '.join(bad)}: use title, detail, status, concern, owners or depends")
+        sys.exit(f"can't release {', '.join(bad)}: use title, detail, status, concern, owners, depends or priority")
+    prio = _opt(argv, "--priority")
+    if prio is not None:
+        prio = parse_priority(prio)
+        if prio is None:
+            sys.exit("priority must be a whole number from 0 (P0, highest) up, e.g. 2 or P2")
     status = _opt(argv, "--status")
     if status and status not in STATUS:
         sys.exit(f"status must be one of: {', '.join(STATUS)}")
@@ -282,6 +290,8 @@ def cmd_task_update(tid: str, argv: list[str]) -> None:
             if unknown:
                 notes.append(f"ignored dependencies not on this board: {', '.join(unknown)}")
             changes["depends_on"] = list(dict.fromkeys(x for x in deps if x in by_id and x != tid))
+        if prio is not None:
+            changes["priority"] = prio
         if _opt(argv, "--owners") is not None:
             known = {r["alias"] for r in mission_records(mid)}
             owners = _ids(_opt(argv, "--owners"))
