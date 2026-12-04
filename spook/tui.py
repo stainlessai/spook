@@ -24,7 +24,7 @@ from .popout import Copying, DetailModal
 from .paths import read_json, state_dir, write_json
 from .worker import (
     delete_forever, dismiss_alert, live_agents, load_added, load_dismissed, load_edits, load_overrides,
-    load_takeovers, restore_alert, load_trash, mission_records, restore_task, summary_problems,
+    load_takeovers, load_task_times, restore_alert, load_trash, mission_records, restore_task, summary_problems,
     parse_priority, toggle_done, trash_task, update_task,
 )
 
@@ -42,7 +42,7 @@ ICON = {
 # Task sort modes, cycled with `s`. "concern" is the grouped tree; "status" groups
 # by what needs attention, most urgent first; "dependencies" nests each task's
 # dependencies under it.
-SORT_MODES = ("concern", "status", "priority", "dependencies", "tags", "owner")
+SORT_MODES = ("concern", "status", "priority", "dependencies", "tags", "owner", "added", "modified")
 STATUS_GROUPS = [
     ("blocked", "Blocked", "red"),
     ("unowned", "Unowned", "magenta"),
@@ -93,6 +93,8 @@ def _ago(ts: float | None) -> str:
     if not ts:
         return "never"
     s = int(time.time() - ts)
+    if s >= 2 * 86400:
+        return f"{s // 86400}d ago"
     return f"{s}s ago" if s < 90 else f"{s // 60}m ago" if s < 5400 else f"{s // 3600}h ago"
 
 
@@ -766,7 +768,9 @@ class Board(Copying, App):
              "none); or as a dependency tree, "
              "each task with the tasks it depends on beneath it; or by your tags (a task with "
              "several tags shows under each, untagged ones last); or by owner agent (a task with "
-             "several owners shows under each, unowned ones last). Within a group, higher priorities come first."),
+             "several owners shows under each, unowned ones last); or by when tasks were added or last "
+             "modified, newest first, in day groups. Except in those two, higher priorities come first "
+             "within a group."),
             ("shift+↑ ↓", "Move group", "On a group header in the concern view: move the whole group up or "
              "down. The order is kept per Mission (the model never sees it); groups you haven't placed "
              "come after, by name (Phase 2 before Phase 10). shift+↑ twice on the top group resets it."),
@@ -1040,6 +1044,7 @@ class Board(Copying, App):
             self.overrides = load_overrides()
             self.added = load_added()
             self.edits = load_edits()
+            self.task_times = load_task_times()
             self.takeovers = load_takeovers()
             self.dismissed = load_dismissed()
             self.task_tags = tags.load()
@@ -1244,6 +1249,8 @@ class Board(Copying, App):
             self._render_by_tags(tree, tasks, by_id)
         elif self.sort_mode == "owner":
             self._render_by_owner(tree, tasks, by_id)
+        elif self.sort_mode in ("added", "modified"):
+            self._render_by_time(tree, tasks, by_id, self.sort_mode)
         else:
             self._render_by_concern(tree, tasks, by_id, concerns)
 
@@ -1413,6 +1420,44 @@ class Board(Copying, App):
             node = tree.root.add(label, data=("priority", "" if p is None else str(p)), expand=True)
             for t in sorted(items, key=lambda t: (list(ICON).index(self._status_group(t, by_id)), _task_num(t["id"]))):
                 node.add_leaf(self._task_label(t, by_id), data=("task", t["id"]))
+
+    WHEN_BUCKETS = [("today", "Today"), ("yesterday", "Yesterday"), ("week", "Earlier this week"),
+                    ("earlier", "Earlier"), ("untracked", "Before spook tracked it")]
+
+    @staticmethod
+    def _when_bucket(ts: float | None) -> str:
+        if ts is None:
+            return "untracked"
+        day = time.localtime(ts)
+        today = time.localtime()
+        start = time.mktime((today.tm_year, today.tm_mon, today.tm_mday, 0, 0, 0, 0, 0, -1))
+        if ts >= start:
+            return "today"
+        if ts >= start - 86400:
+            return "yesterday"
+        return "week" if ts >= start - 6 * 86400 else "earlier"
+
+    def _task_when(self, tid: str, field: str) -> float | None:
+        return getattr(self, "task_times", {}).get(tid, {}).get(field)
+
+    def _render_by_time(self, tree, tasks, by_id, field: str) -> None:
+        """Newest first, in day groups. field: "added" or "modified"."""
+        groups: dict[str, list] = {}
+        for t in tasks:
+            groups.setdefault(self._when_bucket(self._task_when(t["id"], field)), []).append(t)
+        for gid, name in self.WHEN_BUCKETS:
+            items = groups.get(gid)
+            if not items:
+                continue
+            label = Text(f"{name} ", style="bold")
+            label.append(f"({len(items)})", style="grey62")
+            node = tree.root.add(label, data=("when", f"{field}:{gid}"), expand=True)
+            for t in sorted(items, key=lambda t: (-(self._task_when(t["id"], field) or 0), -_task_num(t["id"])[0])):
+                lbl = self._task_label(t, by_id)
+                ts = self._task_when(t["id"], field)
+                if ts:
+                    lbl.append(f"  {_ago(ts)}", style="grey50")
+                node.add_leaf(lbl, data=("task", t["id"]))
 
     def _render_by_dependencies(self, tree, tasks, by_id) -> None:
         """Each task with the tasks it depends on nested beneath it (like a package
@@ -1628,6 +1673,15 @@ class Board(Copying, App):
                                                      else not isinstance(t.get("priority"), int))]
             md.update(f"## {'P' + key if key else 'No priority'}\n\n" + "\n".join(
                 f"- {self._icon(t, by_id)[0]} **{t['id']}**: {t['title']}" for t in sorted(ts, key=lambda t: _task_num(t["id"]))))
+        elif kind == "when":
+            field, gid = key.split(":", 1)
+            name = dict(self.WHEN_BUCKETS)[gid]
+            ts = [t for t in g.get("tasks", []) if self._when_bucket(self._task_when(t["id"], field)) == gid]
+            ts.sort(key=lambda t: -(self._task_when(t["id"], field) or 0))
+            md.update(f"## {field.capitalize()}: {name}\n\n" + "\n".join(
+                f"- {self._icon(t, by_id)[0]} **{t['id']}**: {t['title']}" for t in ts)
+                + ("\n\n_Tasks on the board before spook started recording when tasks are added and "
+                   "changed. They get a time when they next change._" if gid == "untracked" else ""))
         elif kind == "deps":
             md.update("## No dependencies\n\nTasks that neither depend on another task on the board "
                       "nor are depended on.")

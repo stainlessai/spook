@@ -128,7 +128,7 @@ arrows, tabs) don't ask.
 | `c` | Mark the selected task done by hand, or reopen a done task (again to undo). On an alert: dismiss it |
 | `n` | Add or delete notes on the selected task |
 | `p` | Set the selected task's priority (P0 highest; empty clears it) |
-| `s` | Cycle the task sort: by concern; by status (blocked, unowned, in progress, waiting on dependencies, open, done, dropped); by priority (P0, P1, ..., then none); as a dependency tree (each task with the tasks it depends on beneath it); by your tags (a task with several tags shows under each, untagged ones last); or by owner agent (a task with several owners shows under each, unowned ones last). Within a group, higher priorities come first |
+| `s` | Cycle the task sort: by concern; by status (blocked, unowned, in progress, waiting on dependencies, open, done, dropped); by priority (P0, P1, ..., then none); as a dependency tree (each task with the tasks it depends on beneath it); by your tags (a task with several tags shows under each, untagged ones last); by owner agent (a task with several owners shows under each, unowned ones last); or by when tasks were added or last modified (newest first, grouped Today, Yesterday, Earlier this week, Earlier). Except in those two, higher priorities come first within a group |
 | `shift+↑` `shift+↓` | On a group header (concern view): move the group up or down. Kept per Mission; unplaced groups come after, by name (Phase 2 before Phase 10). `shift+↑` twice on the top group resets the order |
 | `#` | Tag the task: one-word tags of your own, with existing tags suggested as you type |
 | `f` | Show only the tasks with one of your tags, or untagged ones (`f` again to change or clear) |
@@ -507,6 +507,7 @@ Per Mission, in `missions/<id>/`:
 | --- | --- |
 | `agents.json` | The agents on this Mission |
 | `graph.json` | Concerns, tasks, alerts |
+| `task_times.json` | When each task was added and last modified (title, status, owners, dependencies, detail, concern or priority changed), for the added and modified sorts. Tasks already on the board when this was introduced have no times until they next change |
 | `hidden_tasks.json` | Completed tasks you hid with `x` |
 | `concern_order.json` | The group order you set with `shift+↑`/`shift+↓` (display only) |
 | `added_tasks.json` | Tasks added with `spook task add` (kept by the model) |

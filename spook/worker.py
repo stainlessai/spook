@@ -280,7 +280,7 @@ def trash_task(task_id: str, mission: str | None = None) -> bool:
         trash[task_id] = {"task": task, "trashed_at": time.time()}
         save_trash(trash, mission)
         g["tasks"] = [t for t in g["tasks"] if t["id"] != task_id]
-        write_json(d / "graph.json", g)
+        write_graph(d / "graph.json", g)
     return True
 
 
@@ -293,7 +293,7 @@ def restore_task(task_id: str, mission: str | None = None) -> bool:
             return False
         g = read_json(d / "graph.json", {})
         g.setdefault("tasks", []).append(entry["task"])
-        write_json(d / "graph.json", g)
+        write_graph(d / "graph.json", g)
         save_trash(trash, mission)
     return True
 
@@ -338,7 +338,7 @@ def toggle_done(task_id: str, mission: str | None = None) -> str | None:
             ov[task_id] = {"status": "done", "prev": task["status"], "at": time.time()}
             task["status"] = "done"
         write_json(d / "status_overrides.json", ov)
-        write_json(d / "graph.json", g)
+        write_graph(d / "graph.json", g)
         return task["status"]
 
 
@@ -377,6 +377,44 @@ def parse_priority(text) -> int | None:
     return int(t) if t.isdigit() else None
 
 
+# When each task was added and last changed. Kept beside the graph (not in it), so the
+# model never sees or rewrites it; every graph write goes through write_graph.
+TIMED_FIELDS = ("title", "status", "owners", "depends_on", "detail", "concern_id", "priority")
+
+
+def _task_sig(t: dict) -> str:
+    return hashlib.sha1(json.dumps([t.get(f) for f in TIMED_FIELDS], sort_keys=True).encode()).hexdigest()[:16]
+
+
+def load_task_times(mission: str | None = None) -> dict[str, dict]:
+    """task id -> {"added": ts | None, "modified": ts | None, "sig"}. None: before spook tracked it."""
+    return read_json(_md(mission) / "task_times.json", {})
+
+
+def write_graph(path: Path, g: dict) -> None:
+    tp = path.parent / "task_times.json"
+    times = read_json(tp, None)
+    if times is None:
+        # First time: tasks already on the board predate tracking; a new Mission's are new.
+        legacy = {t["id"] for t in read_json(path, {}).get("tasks", [])}
+        times = {}
+    else:
+        legacy = set()
+    now, changed = time.time(), False
+    for t in g.get("tasks", []):
+        sig, e = _task_sig(t), times.get(t["id"])
+        if e is None:
+            when = None if t["id"] in legacy else now
+            times[t["id"]] = {"added": when, "modified": when, "sig": sig}
+            changed = True
+        elif e.get("sig") != sig:
+            e.update(sig=sig, modified=now)
+            changed = True
+    if changed or not tp.exists():
+        write_json(tp, times)
+    write_json(path, g)
+
+
 def load_edits(mission: str | None = None) -> dict[str, dict]:
     """task id -> {field: {"value", "by", "at"}}: fields set explicitly with
     `spook task update`. They win over the model until released."""
@@ -413,7 +451,7 @@ def update_task(mission: str, task_id: str, changes: dict, release: list[str], b
             edits.pop(task_id)
         _apply_edits([task], g, {task_id: {f: mine[f] for f in changes}})
         write_json(d / "task_edits.json", edits)
-        write_json(d / "graph.json", g)
+        write_graph(d / "graph.json", g)
         return task
 
 
@@ -440,7 +478,7 @@ def add_task(mission: str, title: str, detail: str = "", depends_on: list[str] |
         added = load_added(mission)
         added[tid] = {"title": title, "detail": detail, "depends_on": deps, "added_by": added_by, "at": time.time()}
         write_json(d / "added_tasks.json", added)
-        write_json(d / "graph.json", g)
+        write_graph(d / "graph.json", g)
     return tid, unknown
 
 
@@ -458,7 +496,7 @@ def set_task_status(task_id: str, status: str, mission: str, by: str) -> str | N
         ov[task_id] = {"status": status, "prev": prev, "at": time.time(), "by": by}
         task["status"] = status
         write_json(d / "status_overrides.json", ov)
-        write_json(d / "graph.json", g)
+        write_graph(d / "graph.json", g)
         return prev
 
 
@@ -504,7 +542,7 @@ def dismiss_alert(index: int, text: str, mission: str | None = None) -> str | No
         a = alerts.pop(index)
         dis[a["id"]] = {"alert": a, "at": time.time()}
         write_json(d / "dismissed_alerts.json", dis)
-        write_json(d / "graph.json", g)
+        write_graph(d / "graph.json", g)
         return a["id"]
 
 
@@ -517,7 +555,7 @@ def restore_alert(alert_id: str, mission: str | None = None) -> bool:
             return False
         g = read_json(d / "graph.json", {})
         g.setdefault("alerts", []).append(e["alert"])
-        write_json(d / "graph.json", g)
+        write_graph(d / "graph.json", g)
         write_json(d / "dismissed_alerts.json", dis)
         return True
 
@@ -616,7 +654,7 @@ def reassign_closed(mission: str) -> dict[str, dict]:
         g = read_json(d / "graph.json", {})
         changed = _take_over([t for t in g.get("tasks", []) if not t.get("departed")], records)
         if changed:
-            write_json(d / "graph.json", g)
+            write_graph(d / "graph.json", g)
             _record_takeovers(mission, changed)
     for tid, c in changed.items():
         log(f"[{mission}] {tid}: {', '.join(c['from'])} closed -> {c['to'] or 'unowned'}")
@@ -701,7 +739,7 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
                 cur = read_json(gpath, {})
                 a2, d2 = _split_departed(cur.get("tasks", []), member_aliases)
                 cur.update(tasks=a2 + d2, fingerprint=fp)
-                write_json(gpath, cur)
+                write_graph(gpath, cur)
         return
     set_status(phase=f"[{info['name']}] rebuilding task graph from {len(records)} agents")
     launches = read_json(d / "launches.json", {})
@@ -814,7 +852,7 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
                 t["status"] = ov[t["id"]]["status"]
         graph["tasks"] = kept
         save_trash(trash, mid)
-        write_json(gpath, graph)
+        write_graph(gpath, graph)
 
     log(f"[{mid}] graph: {len(graph['tasks'])} tasks ({len(departed)} departed), "
         f"{len(graph['concerns'])} concerns, {len(graph['alerts'])} alerts")
