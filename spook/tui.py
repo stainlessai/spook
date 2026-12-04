@@ -1199,6 +1199,8 @@ class Board(Copying, App):
     def _render_tree(self) -> None:
         tree = self.query_one(Tree)
         keep = self._current_key()
+        # Where the view was, so a rebuild doesn't jump: clear() resets the scroll.
+        view = (tree.scroll_y, tree.cursor_line)
         self._rebuilding = True  # Ignore the highlight events clear() and rebuild fire.
         tree.clear()
         g = self.graph
@@ -1257,7 +1259,48 @@ class Board(Copying, App):
                                     "Press f to change the filter.", style="italic"))
         elif not tasks and not alerts and not departed:
             tree.root.add_leaf(Text("Nothing yet. Add agents with w; analysis runs when they finish a turn.", style="italic"))
-        self.call_after_refresh(self._finish_rebuild, keep)
+        self._apply_open_state(tree.root)
+        self.call_after_refresh(self._finish_rebuild, keep, view)
+
+    # The branches the user opened or closed, per Mission, kept across rebuilds and restarts.
+    @staticmethod
+    def _node_key(data) -> str | None:
+        return f"{data[0]}:{data[1] if data[1] is not None else ''}" if data else None
+
+    def _open_state(self) -> dict:
+        prefs = read_json(state_dir() / "board_prefs.json", {})
+        return prefs.get("tree_open", {}).get(missions.active(), {})
+
+    def _apply_open_state(self, root) -> None:
+        state = self._open_state()
+        if not state:
+            return
+
+        def walk(node):
+            for child in node.children:
+                want = state.get(self._node_key(child.data))
+                if want is not None and child.allow_expand and want != child.is_expanded:
+                    child.expand() if want else child.collapse()
+                walk(child)
+        walk(root)
+
+    def _remember_open(self, node) -> None:
+        key = self._node_key(node.data)
+        if not key:
+            return
+        p = state_dir() / "board_prefs.json"
+        prefs = read_json(p, {})
+        mid = missions.active()
+        state = prefs.setdefault("tree_open", {}).setdefault(mid, {})
+        if state.get(key) != node.is_expanded:
+            state[key] = node.is_expanded
+            write_json(p, prefs)
+
+    def on_tree_node_expanded(self, event: Tree.NodeExpanded) -> None:
+        self._remember_open(event.node)
+
+    def on_tree_node_collapsed(self, event: Tree.NodeCollapsed) -> None:
+        self._remember_open(event.node)
 
     def _render_by_concern(self, tree, tasks, by_id, concerns) -> None:
         groups: dict[str, list] = {}
@@ -1479,8 +1522,10 @@ class Board(Copying, App):
         self.notify(f"Tasks sorted by {self.sort_mode}")
         self._render_tree()
 
-    def _finish_rebuild(self, key) -> None:
+    def _finish_rebuild(self, key, view=None) -> None:
         tree = self.query_one(Tree)
+        if view:  # Put the view back where it was before moving the cursor (which scrolls only if needed).
+            tree.scroll_to(y=view[0], animate=False, immediate=True)
 
         def walk(node):
             for child in node.children:
@@ -1492,8 +1537,12 @@ class Board(Copying, App):
             return None
 
         node = walk(tree.root) if key else None
+        while node is not None and node._line == -1 and node.parent is not None:  # Inside a closed branch.
+            node = node.parent if node.parent is not tree.root else None
         if node is not None:
             tree.move_cursor(node)
+        elif view and view[1] >= 0 and tree.last_line >= 0:  # It's gone: stay on the same line.
+            tree.move_cursor(tree.get_node_at_line(min(view[1], tree.last_line)))
         self._rebuilding = False
         self._selected_key = tree.cursor_node.data if tree.cursor_node else None
         self._show_detail(self._selected_key)
