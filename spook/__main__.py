@@ -38,6 +38,7 @@
                        to ~/.claude/CLAUDE.md
   open                 dock the board on the right of the current tab (or close it)
   board                run the board UI in this terminal
+  detail               the board's detail, popped out (z on the board opens it)
   status               Missions, their agents and graph counts, worker state
 """
 
@@ -510,6 +511,9 @@ def main(argv: list[str]) -> None:
     elif cmd == "board":
         from .tui import run
         run()
+    elif cmd == "detail":
+        from .popout import run_reader
+        run_reader()
     elif cmd == "status":
         cmd_status()
     else:

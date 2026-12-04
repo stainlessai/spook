@@ -107,13 +107,14 @@ herdr server reload-config
 Keys that change something ask first: `c`, `t`, `u`, `x`, `X`, `r`, `g`, `a`,
 `q`/`esc` and Mission delete. Cancel has focus, so a stray Enter does
 nothing, and `esc` cancels. `n`, `#` and `p` open an editor with Save and
-Cancel instead. Keys that only change the view (`s`, `d`, `v`, `?`, `shift+↑`/`shift+↓`,
+Cancel instead. Keys that only change the view (`s`, `d`, `v`, `z`, `?`, `shift+↑`/`shift+↓`,
 arrows, tabs) don't ask.
 
 | Key | Action |
 | --- | --- |
 | `?` | Open the Help tab (again to go back) |
 | `v` | Show or hide the detail pane on every tab that has one; the list takes the whole tab (remembered) |
+| `z` | Pop the detail out into a large window for reading: a herdr popup over every pane (a full-screen view outside herdr). It stays current as the board updates; `esc` or `q` closes it. Works with the detail pane hidden |
 | `m` | Go to the Missions tab |
 | `enter` | Missions tab: make the selected Mission current and show its tasks |
 | `n` | Missions tab: new Mission (on the Tasks tab, `n` is notes) |

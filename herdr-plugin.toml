@@ -59,3 +59,10 @@ id = "board"
 title = "Spook"
 placement = "split"
 command = ["bash", "bin/spook", "board"]
+
+# The board's detail pane, popped out (z): floats over every pane.
+[[panes]]
+id = "detail"
+title = "Spook detail"
+placement = "popup"
+command = ["bash", "bin/spook", "detail"]
