@@ -31,7 +31,11 @@
                        on the board and delivers it (g types it into the agent, unsent).
   agents [--mission ID]
                        the Mission's agents: id, status, workspace, what they're doing
-  install-cli          put a `spook` command in ~/.local/bin so agents can run it
+  guide                for agents: what spook is and how to use it (read this first)
+  install-cli [--claude-md | --no-claude-md]
+                       put a `spook` command in ~/.local/bin so agents can run it, and
+                       (asked, or with --claude-md) add a one-line pointer to `spook guide`
+                       to ~/.claude/CLAUDE.md
   open                 dock the board on the right of the current tab (or close it)
   board                run the board UI in this terminal
   status               Missions, their agents and graph counts, worker state
@@ -364,7 +368,85 @@ def cmd_agents(argv: list[str]) -> None:
             print(f"{r['alias']:>4}  {state:<8} {r.get('workspace', ''):<20} {rec.get('title', '')}{you}")
 
 
-def cmd_install_cli() -> None:
+GUIDE = """# spook: a guide for coding agents
+
+spook is a task board for a human running several coding agents at once (you are
+one of them), usually in herdr panes. It watches the agents' conversations and
+keeps a task graph per Mission: tasks, who owns them, what depends on what, and
+alerts for the human. The human reads it in a terminal UI. You use the `spook`
+command; there is no file format or API to learn, and nothing to set up.
+
+## Ids
+- Tasks are T1, T2, ...; agents are A1, A2, ... (you are one); Missions are M1, M2, ...
+- A Mission is one effort with its own agents and board. Commands without
+  --mission act on every Mission your pane is on, so you usually don't pick one.
+
+{context}
+## Look around
+  spook task list                  tasks: id, status, priority, owners, title, dependencies
+  spook agents                     the other agents and what they're doing
+  spook mission list               the Missions
+
+## Add work
+One task per concrete step someone has to do; a short imperative title; the
+how-to (commands, files, checks) in --detail. Wire up order with --depends.
+  spook task add "Apply the IAM change in prod" --depends T3 --detail "terraform apply in infra/prod; check ..."
+  spook task add "..." --concern "Prod rollout"      groups related tasks under a theme
+Each add prints the new id; use it in later --depends. Check `spook task list`
+first and don't duplicate a task that's already there.
+
+## Keep it current
+  spook task done T7               when you finish a task (spook task reopen T7 to undo)
+  spook task update T7 --status blocked --add-depends T12 --owners A3
+  spook task update T7 --priority 1    0 (P0) = drop everything, rare; then 1, 2, ...
+  spook task update T7 --release status   hand a field back to spook's analysis
+What you set sticks: spook's analysis keeps it until released.
+
+## Talk to other agents
+  spook tell A4 "the API now needs X" --task T7
+Messages aren't sent; the human sees them on the board and delivers them.
+Nobody else is notified of anything you do with spook.
+
+## Don't
+- Don't make tasks about the board itself (adding tasks, messages, status changes).
+- Don't track your own minor steps; tasks are for work others should see or that
+  outlives this conversation.
+
+`spook --help` lists every command and option.
+"""
+
+
+def cmd_guide() -> None:
+    hits, alias = _caller()
+    if hits:
+        names = ", ".join(f"{m} ({missions.info(m)['name']})" for m in hits)
+        ctx = f"## You\nYou are {alias}, on {names}. Your commands act there.\n"
+    elif os.environ.get("HERDR_PANE_ID"):
+        ctx = ("## You\nYour pane isn't on a Mission yet, so pass --mission ID (see `spook mission list`) "
+               "or ask the human to add you (w on the board).\n")
+    else:
+        ctx = f"## You\nYou're not in a herdr pane; commands act on the active Mission ({missions.active()}).\n"
+    print(GUIDE.replace("{context}", ctx))
+
+
+POINTER_MARK = "<!-- spook -->"
+POINTER = ("- spook: the human may track this work on a spook task board. If they mention spook, "
+           "a Mission, or ids like T12/A3/M1, run `spook guide` before anything else. " + POINTER_MARK)
+
+
+def _add_pointer(path: str) -> None:
+    text = open(path).read() if os.path.exists(path) else ""
+    if POINTER_MARK in text:
+        print(f"{path} already points to `spook guide`")
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as f:
+        f.write(("" if not text or text.endswith("\n\n") else "\n" if text.endswith("\n") else "\n\n")
+                + "## Task board\n" + POINTER + "\n")
+    print(f"Added a pointer to `spook guide` to {path}")
+
+
+def cmd_install_cli(argv: list[str]) -> None:
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     target = os.path.expanduser("~/.local/bin/spook")
     if os.path.exists(target) and "spook" not in open(target, errors="replace").read():
@@ -376,6 +458,18 @@ def cmd_install_cli() -> None:
     print(f"Wrote {target}")
     if os.path.dirname(target) not in os.environ.get("PATH", "").split(":"):
         print("~/.local/bin isn't on your PATH; add it so agents can run `spook`.")
+    md = os.path.expanduser("~/.claude/CLAUDE.md")
+    if "--no-claude-md" in argv:
+        return
+    if "--claude-md" not in argv:
+        if not sys.stdin.isatty():
+            print(f"Agents learn spook from `spook guide`. To point every agent at it, run "
+                  f"`spook install-cli --claude-md` (adds one line to {md}).")
+            return
+        print(f"\nSo agents know about spook, add this line to {md}?\n  {POINTER}")
+        if input("[y/N] ").strip().lower() not in ("y", "yes"):
+            return
+    _add_pointer(md)
 
 
 def cmd_status() -> None:
@@ -408,7 +502,9 @@ def main(argv: list[str]) -> None:
     elif cmd == "agents":
         cmd_agents(argv[1:])
     elif cmd == "install-cli":
-        cmd_install_cli()
+        cmd_install_cli(argv[1:])
+    elif cmd == "guide":
+        cmd_guide()
     elif cmd == "open":
         herdr.toggle_board()
     elif cmd == "board":

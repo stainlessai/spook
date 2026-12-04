@@ -335,8 +335,24 @@ spook task list                         # ids, statuses, priorities, owners, dep
   Unknown task or agent ids are ignored, with a warning.
 
 `spook install-cli` writes a small `spook` command to `~/.local/bin` so agents
-can run it from any directory. To tell agents about it, add something like
-this to a `CLAUDE.md` they read:
+can run it from any directory. It then offers to add one line to
+`~/.claude/CLAUDE.md` (`--claude-md` adds it without asking, `--no-claude-md`
+skips it):
+
+```markdown
+- spook: the human may track this work on a spook task board. If they mention spook, a Mission, or ids like T12/A3/M1, run `spook guide` before anything else.
+```
+
+`spook guide` prints an introduction written for agents: what spook is, the
+ids, which Missions the calling agent is on, and how to add, update and finish
+tasks and leave messages. An agent told to "add spook tasks for every step"
+reads it and gets on with it, instead of asking what spook is. Task briefs
+(from `a` and `g`) mention it too. Keeping the details in `spook guide` keeps
+your `CLAUDE.md` short, and the guide stays current as spook changes.
+
+The pointer only makes agents use spook when you bring it up. To have them
+add and close tasks on their own, also put something like this in a
+`CLAUDE.md` they read:
 
 ```markdown
 ## Task board
@@ -431,7 +447,8 @@ bin/spook mission use M2
 bin/spook track --workspace w3          # add that workspace's agents to the active Mission
 bin/spook track --pane w3:p2 --mission M2
 bin/spook task add "Update the client" --depends T4 --mission M2
-bin/spook install-cli                   # a `spook` command in ~/.local/bin
+bin/spook install-cli                   # a `spook` command in ~/.local/bin (+ CLAUDE.md pointer)
+bin/spook guide                         # what agents read to learn spook
 ```
 
 ## Configuration
