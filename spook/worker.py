@@ -688,7 +688,11 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
     fp = _fingerprint(records, mid)
     if not force and prev.get("fingerprint") == fp:
         return
+    # Membership, not summaries: a member whose current session has no transcript yet
+    # (fresh after /clear) has no record but is still on the Mission.
+    aliases = read_json(state_dir() / "aliases.json", {})
     member_aliases = {r["alias"] for r in records}
+    member_aliases |= {aliases[s] for s in missions.members(mid) if s in aliases}
     active_prev, departed = _split_departed(prev.get("tasks", []), member_aliases)
     if not records:
         # Never empty a Mission: keep what's there, just flag tasks whose agents left.
