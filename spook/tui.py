@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 import time
@@ -62,6 +63,24 @@ def _prio(t: dict) -> int:
 def _prio_badge(p: int) -> tuple[str, str]:
     """(text, style) for a priority: P0 in reverse red, P1 yellow, lower dim."""
     return f" P{p} ", ("bold white on red" if p == 0 else "bold yellow" if p == 1 else "grey62")
+
+
+def _natural(name: str) -> list:
+    """Sort key that compares numbers as numbers: Phase 2 before Phase 10."""
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", name)]
+
+
+class TaskTree(Tree):
+    """The Tasks tree. shift+up/down on a group header (concern view) moves the group;
+    anywhere else they keep Tree's jump to the previous/next sibling."""
+
+    def action_cursor_previous_sibling(self) -> None:
+        if not self.app.move_group(-1):
+            super().action_cursor_previous_sibling()
+
+    def action_cursor_next_sibling(self) -> None:
+        if not self.app.move_group(1):
+            super().action_cursor_next_sibling()
 
 
 def _task_num(tid: str) -> tuple:
@@ -718,7 +737,7 @@ class Board(App):
             ("v", "Details", "Show or hide the detail pane on every tab with one (Tasks, Agents, Messages, "
              "Activity, Trash, Missions). The list then takes the whole tab. Remembered across restarts."),
             ("", "Confirms", "Keys that change something (c t u x X r g a q, Mission delete) ask first; n # p open an editor with Save and Cancel. Cancel "
-             "has focus, so Enter alone does nothing; esc cancels. View keys (s d ? arrows) don't ask."),
+             "has focus, so Enter alone does nothing; esc cancels. View keys (s d v ? arrows, shift+arrows) don't ask."),
             ("r", "Re-analyze", "Re-read every agent on a Mission and rebuild the task graphs now (asks first: it costs model calls)."),
             ("m", "Missions", "Go to the Missions tab."),
             ("w", "Agents on Mission", "Choose which agents are on this Mission. An agent can be on "
@@ -740,6 +759,9 @@ class Board(App):
              "each task with the tasks it depends on beneath it; or by your tags (a task with "
              "several tags shows under each, untagged ones last); or by owner agent (a task with "
              "several owners shows under each, unowned ones last). Within a group, higher priorities come first."),
+            ("shift+↑ ↓", "Move group", "On a group header in the concern view: move the whole group up or "
+             "down. The order is kept per Mission (the model never sees it); groups you haven't placed "
+             "come after, by name (Phase 2 before Phase 10). shift+↑ twice on the top group resets it."),
             ("g", "Jump to agent", "Jump to the agent that owns the task. A dialog shows the prompt it would "
              "type, pointing the agent at the task's brief and notes it hasn't seen: Type prompt & jump, Just "
              "jump, or Cancel (focused; esc too). Typed, not sent; only when the agent is idle. On an unowned "
@@ -813,7 +835,7 @@ class Board(App):
                         yield Markdown(id="mission_detail")
             with TabPane("Tasks", id="tab_tasks"):
                 with Horizontal(classes="split"):
-                    yield Tree("tasks", id="tree")
+                    yield TaskTree("tasks", id="tree")
                     with VerticalScroll(id="detail_box"):
                         yield Markdown(id="detail")
             with TabPane("Messages", id="tab_messages"):
@@ -946,7 +968,7 @@ class Board(App):
                             md / "status_overrides.json", md / "task_notes.json", md / "hidden_tasks.json",
                             md / "added_tasks.json", md / "task_edits.json",
                             md / "task_tags.json", md / "messages.json", md / "takeovers.json",
-                            md / "dismissed_alerts.json"])
+                            md / "dismissed_alerts.json", md / "concern_order.json"])
         if sig != self._sig:
             self._sig = sig
             self.graph = read_json(md / "graph.json", {})
@@ -1176,8 +1198,7 @@ class Board(App):
         groups: dict[str, list] = {}
         for t in tasks:
             groups.setdefault(t.get("concern_id") if t.get("concern_id") in concerns else "_", []).append(t)
-        ordered = sorted(concerns.values(), key=lambda c: (not c.get("crosscutting"), c["name"]))
-        for c in ordered + ([{"id": "_", "name": "Other", "crosscutting": False}] if "_" in groups else []):
+        for c in self._ordered_concerns(concerns) + ([{"id": "_", "name": "Other", "crosscutting": False}] if "_" in groups else []):
             items = groups.get(c["id"], [])
             if not items:
                 continue
@@ -1187,6 +1208,56 @@ class Board(App):
             node = tree.root.add(label, data=("concern", c["id"]), expand=True)
             for t in sorted(items, key=lambda t: (_prio(t), list(ICON).index(self._status_group(t, by_id)), _task_num(t["id"]))):
                 node.add_leaf(self._task_label(t, by_id), data=("task", t["id"]))
+
+    def _ordered_concerns(self, concerns: dict) -> list[dict]:
+        """Concerns in the order you set (concern_order.json, matched by id, then by name);
+        the rest after them, by name with numbers compared as numbers."""
+        saved = read_json(missions.mission_dir() / "concern_order.json", [])
+        by_name = {c["name"]: c for c in concerns.values()}
+        out, seen = [], set()
+        for e in saved:
+            c = concerns.get(e.get("id")) or by_name.get(e.get("name"))
+            if c and c["id"] not in seen:
+                out.append(c)
+                seen.add(c["id"])
+        rest = sorted((c for c in concerns.values() if c["id"] not in seen), key=lambda c: _natural(c["name"]))
+        return out + rest
+
+    def move_group(self, step: int) -> bool:
+        """shift+up/down on a group header in the concern view: move the group one place
+        among the visible groups. Returns False when it doesn't apply (the tree then moves
+        the cursor as usual). On the top group, shift+up twice resets the order."""
+        tree = self.query_one(Tree)
+        node = tree.cursor_node
+        if self.sort_mode != "concern" or not node or not node.data or node.data[0] != "concern" \
+                or node.data[1] in ("_", "_departed"):
+            return False
+        cid = node.data[1]
+        concerns = {c["id"]: c for c in self.graph.get("concerns", [])}
+        visible = [n.data[1] for n in tree.root.children
+                   if n.data and n.data[0] == "concern" and n.data[1] in concerns]
+        i = visible.index(cid)
+        j = i + step
+        path = missions.mission_dir() / "concern_order.json"
+        if j < 0:
+            if time.time() - getattr(self, "_reset_armed", 0) < 3:
+                path.unlink(missing_ok=True)
+                self._reset_armed = 0
+                self._render_tree()
+                self.notify("Group order reset: by name")
+            else:
+                self._reset_armed = time.time()
+                self.notify("Already the first group. shift+↑ again resets the group order.")
+            return True
+        if j >= len(visible):
+            return True
+        full = [c["id"] for c in self._ordered_concerns(concerns)]
+        full.remove(cid)
+        k = full.index(visible[j])
+        full.insert(k if step < 0 else k + 1, cid)
+        write_json(path, [{"id": x, "name": concerns[x]["name"]} for x in full])
+        self._render_tree()
+        return True
 
     def _icon(self, t: dict, by_id: dict) -> tuple[str, str]:
         return ICON.get(self._status_group(t, by_id), ("?", "white"))
@@ -1459,6 +1530,7 @@ class Board(App):
                 md.update(
                     f"## {c['name']}\n\n{c['description']}\n\n**Projects**: {', '.join(projects) or '—'}\n\n"
                     + "\n".join(f"- {self._icon(t, by_id)[0]} **{t['id']}**: {t['title']}" for t in ts)
+                    + ("\n\n_shift+↑ / shift+↓: move this group_" if self.sort_mode == "concern" else "")
                 )
         else:
             md.update("")

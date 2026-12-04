@@ -107,7 +107,7 @@ herdr server reload-config
 Keys that change something ask first: `c`, `t`, `u`, `x`, `X`, `r`, `g`, `a`,
 `q`/`esc` and Mission delete. Cancel has focus, so a stray Enter does
 nothing, and `esc` cancels. `n`, `#` and `p` open an editor with Save and
-Cancel instead. Keys that only change the view (`s`, `d`, `v`, `?`,
+Cancel instead. Keys that only change the view (`s`, `d`, `v`, `?`, `shift+↑`/`shift+↓`,
 arrows, tabs) don't ask.
 
 | Key | Action |
@@ -127,6 +127,7 @@ arrows, tabs) don't ask.
 | `n` | Add or delete notes on the selected task |
 | `p` | Set the selected task's priority (P0 highest; empty clears it) |
 | `s` | Cycle the task sort: by concern; by status (blocked, unowned, in progress, waiting on dependencies, open, done, dropped); by priority (P0, P1, ..., then none); as a dependency tree (each task with the tasks it depends on beneath it); by your tags (a task with several tags shows under each, untagged ones last); or by owner agent (a task with several owners shows under each, unowned ones last). Within a group, higher priorities come first |
+| `shift+↑` `shift+↓` | On a group header (concern view): move the group up or down. Kept per Mission; unplaced groups come after, by name (Phase 2 before Phase 10). `shift+↑` twice on the top group resets the order |
 | `#` | Tag the task: one-word tags of your own, with existing tags suggested as you type |
 | `f` | Show only the tasks with one of your tags, or untagged ones (`f` again to change or clear) |
 | `x` | Hide the selected completed task (on a hidden one: unhide it) |
@@ -505,6 +506,7 @@ Per Mission, in `missions/<id>/`:
 | `agents.json` | The agents on this Mission |
 | `graph.json` | Concerns, tasks, alerts |
 | `hidden_tasks.json` | Completed tasks you hid with `x` |
+| `concern_order.json` | The group order you set with `shift+↑`/`shift+↓` (display only) |
 | `added_tasks.json` | Tasks added with `spook task add` (kept by the model) |
 | `task_tags.json` | Your tags on tasks (`#`) |
 | `dismissed_alerts.json` | Alerts you dismissed, with a copy of each |
