@@ -107,14 +107,15 @@ herdr server reload-config
 Keys that change something ask first: `c`, `t`, `u`, `x`, `X`, `r`, `g`, `a`,
 `q`/`esc` and Mission delete. Cancel has focus, so a stray Enter does
 nothing, and `esc` cancels. `n`, `#` and `p` open an editor with Save and
-Cancel instead. Keys that only change the view (`s`, `d`, `v`, `z`, `?`, `shift+↑`/`shift+↓`,
+Cancel instead. Keys that only change the view (`s`, `d`, `v`, `z`, `y`, `?`, `shift+↑`/`shift+↓`,
 arrows, tabs) don't ask.
 
 | Key | Action |
 | --- | --- |
 | `?` | Open the Help tab (again to go back) |
 | `v` | Show or hide the detail pane on every tab that has one; the list takes the whole tab (remembered) |
-| `z` | Pop the detail out into a large window for reading: a herdr popup over every pane (a full-screen view outside herdr). It stays current as the board updates; `esc` or `q` closes it. Works with the detail pane hidden |
+| `z` | Pop the detail out into a large window for reading: in herdr it covers the whole tab and puts the layout back when it closes (outside herdr, the whole board). It stays current as the board updates; `esc` or `q` closes it. Works with the detail pane hidden |
+| `y` | Copy the detail for what's selected (as markdown). Or drag over text in the detail or the pop-out: it's copied when you let go (`ctrl+c` copies it too) |
 | `m` | Go to the Missions tab |
 | `enter` | Missions tab: make the selected Mission current and show its tasks |
 | `n` | Missions tab: new Mission (on the Tasks tab, `n` is notes) |

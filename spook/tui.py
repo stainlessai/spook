@@ -20,7 +20,7 @@ from textual.widgets import (
 )
 
 from . import activity, chat, herdr, launch, messages, missions, notes, tags
-from .popout import DetailModal
+from .popout import Copying, DetailModal
 from .paths import read_json, state_dir, write_json
 from .worker import (
     delete_forever, dismiss_alert, live_agents, load_added, load_dismissed, load_edits, load_overrides,
@@ -667,7 +667,7 @@ class PriorityEditor(ModalScreen[dict | None]):
         self.dismiss(None)
 
 
-class Board(App):
+class Board(Copying, App):
     TITLE = "spook"
     AUTO_FOCUS = "#tree"
     CSS = """
@@ -731,6 +731,7 @@ class Board(App):
         Binding("ctrl+l", "chat_clear", "Clear chat"),
         Binding("v", "toggle_details", "Details"),
         Binding("z", "popout", "Pop out"),
+        Binding("y", "copy_detail", "Copy detail"),
     ]
     HELP = [
         ("Everywhere", [
@@ -738,11 +739,13 @@ class Board(App):
             ("q / esc", "Close", "Close the board (asks first). Analysis keeps running in the background."),
             ("v", "Details", "Show or hide the detail pane on every tab with one (Tasks, Agents, Messages, "
              "Activity, Trash, Missions). The list then takes the whole tab. Remembered across restarts."),
-            ("z", "Pop out", "Open the detail for what's selected in a large window for reading: in herdr a popup "
-             "over every pane, otherwise full screen. It stays current; esc or q closes it. Works with the detail "
+            ("z", "Pop out", "Open the detail for what's selected in a large window for reading: in herdr it covers "
+             "the whole tab, otherwise the whole board. It stays current; esc or q closes it. Works with the detail "
              "pane hidden too."),
+            ("y", "Copy", "Copy the detail for what's selected (as markdown) to the clipboard. Or drag over text in "
+             "the detail or the pop-out: it's copied when you let go (ctrl+c copies it too)."),
             ("", "Confirms", "Keys that change something (c t u x X r g a q, Mission delete) ask first; n # p open an editor with Save and Cancel. Cancel "
-             "has focus, so Enter alone does nothing; esc cancels. View keys (s d v z ? arrows, shift+arrows) don't ask."),
+             "has focus, so Enter alone does nothing; esc cancels. View keys (s d v z y ? arrows, shift+arrows) don't ask."),
             ("r", "Re-analyze", "Re-read every agent on a Mission and rebuild the task graphs now (asks first: it costs model calls)."),
             ("m", "Missions", "Go to the Missions tab."),
             ("w", "Agents on Mission", "Choose which agents are on this Mission. An agent can be on "
@@ -949,7 +952,7 @@ class Board(App):
                      "tab_help": "#help"}
 
     def action_popout(self) -> None:
-        """z: show the detail pane bigger: a herdr popup over every pane, or a full-screen modal."""
+        """z: show the detail pane bigger: a herdr overlay over the tab, or a full-screen modal."""
         wid = self.DETAIL_OF_TAB.get(self.query_one(TabbedContent).active)
         source = self.query_one(wid, Markdown).source if wid else ""
         if not source.strip():
@@ -962,16 +965,26 @@ class Board(App):
             path.write_text(source)
             try:
                 herdr.sock("plugin.pane.open", {
-                    "plugin_id": "spook", "entrypoint": "detail", "placement": "popup",
-                    "width": "85%", "height": "85%", "focus": True, "env": {"SPOOK_POPOUT": str(path)}})
+                    # An overlay, not a popup: herdr popups get no mouse input, so no text selection.
+                    "plugin_id": "spook", "entrypoint": "detail", "placement": "overlay",
+                    "focus": True, "env": {"SPOOK_POPOUT": str(path)}})
                 self._popout = {"wid": wid, "path": path, "source": source}
                 return
             except Exception as e:
                 path.unlink(missing_ok=True)
-                self.notify(f"herdr popup failed ({e}); showing it here.", severity="warning")
+                self.notify(f"herdr overlay failed ({e}); showing it here.", severity="warning")
         modal = DetailModal(source)
         self._popout = {"wid": wid, "modal": modal, "source": source}
         self.push_screen(modal, lambda _: setattr(self, "_popout", None))
+
+    def action_copy_detail(self) -> None:
+        """y: copy the detail pane's text (markdown) for what's selected."""
+        wid = self.DETAIL_OF_TAB.get(self.query_one(TabbedContent).active)
+        source = self.query_one(wid, Markdown).source if wid else ""
+        if source.strip():
+            self.copy_to_clipboard(source)
+        else:
+            self.notify("Nothing to copy here.")
 
     def _sync_popout(self) -> None:
         """Keep an open popout current as the board's detail changes (e.g. a rebuild lands)."""
