@@ -136,6 +136,9 @@ ignore the rest of an agent's work. If there is no scope, include everything.
 - Group tasks into concerns. A concern is crosscutting when it spans more than one project.
 - Add `depends_on` edges when one task cannot finish until another does, including when one agent's \
 `needs` matches another agent's `provides`, or when a change in one project forces a change elsewhere.
+- Edges point from a release to what it ships: a release, merge or deploy task depends on the work \
+it carries, never the reverse. Work that "arrives with", "ships in" or "goes out with" a release must \
+be ready (built, decided, configured) before that release, so the release task gets the edge.
 - When a `need` has no task or owner anywhere, create an unowned task for it.
 - Alerts are FEW and IMPORTANT. The tasks already show status, owners, dependencies and what \
 waits on whom, so never raise an alert that restates a task: if the issue is (or can be) a task, \
