@@ -211,7 +211,7 @@ def launch(task: dict, directory: str, workspace_id: str | None, prompt: str, pr
 
     progress("Typing the prompt (not sending it)…")
     one_line = re.sub(r"\s*\n\s*", " ", prompt).strip()
-    herdr.call("pane", "send-text", pane, one_line)
+    herdr.type_text(pane, one_line)
     notes.mark_delivered(pane, [task["id"]])  # The brief it was pointed at has them.
     return {"pane_id": pane, "workspace_id": workspace_id, "tab_id": tab_id}
 
@@ -223,12 +223,14 @@ def _transcript_size(record: dict) -> int:
     return p.stat().st_size if p else -1
 
 
-def plan_prompt(record: dict, task: dict | None, owned: list[dict], graph: dict) -> dict:
+def plan_prompt(record: dict, task: dict | None, owned: list[dict], graph: dict,
+                resend: list[dict] | None = None) -> dict:
     """What g would type into an existing agent, without typing it (g asks first).
 
     With a task: a prompt pointing the agent at the task's brief, plus notes it hasn't
     seen on its other tasks. Without one: only what's waiting for it (unseen notes,
-    messages from other agents). Briefs are refreshed as a side effect.
+    messages from other agents). resend: messages already delivered to type again.
+    Briefs are refreshed as a side effect.
 
     Returns {"prompt", "status", "why_not" (why nothing can be typed, or None),
     "pending_other" (task id of an earlier prompt still typed and not sent), ...}."""
@@ -236,6 +238,7 @@ def plan_prompt(record: dict, task: dict | None, owned: list[dict], graph: dict)
     status = herdr.call("agent", "get", pane_id).get("agent", {}).get("agent_status")
     pending = notes.undelivered(pane_id, [t["id"] for t in owned])
     inbox = messages.pending(to=record["alias"])
+    inbox += [m for m in resend or [] if m["id"] not in {x["id"] for x in inbox}]
     size = _transcript_size(record)
     plan = {"pane_id": pane_id, "task_id": task["id"] if task else None, "status": status, "prompt": "",
             "notes": pending, "inbox": [m["id"] for m in inbox], "transcript_size": size,
@@ -278,7 +281,7 @@ def type_prompt(record: dict, plan: dict) -> str:
     status = herdr.call("agent", "get", pane_id).get("agent", {}).get("agent_status")
     if status not in ("idle", "done"):
         return f"busy:{status}"
-    herdr.call("pane", "send-text", pane_id, plan["prompt"])
+    herdr.type_text(pane_id, plan["prompt"])
     notes.mark_delivered(pane_id, list(plan["notes"]))
     messages.mark_delivered(plan["inbox"])
     if plan["task_id"]:

@@ -48,7 +48,7 @@ def mark_delivered(ids: list[str], mission: str | None = None) -> None:
     with file_lock(missions.mission_dir(mission) / "messages.lock"):
         msgs = load(mission)
         for m in msgs:
-            if m["id"] in ids and not m.get("delivered_at"):
+            if m["id"] in ids:  # Again for a redelivery: when it was last typed in.
                 m["delivered_at"] = time.time()
         write_json(_path(mission), msgs)
 

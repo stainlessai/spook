@@ -800,7 +800,7 @@ class Board(Copying, App):
              "come first; delivered ones (✓) below them."),
             ("g", "Deliver", "Type the selected message, with anything else waiting for that agent, into its "
              "input box, after a confirm dialog showing the prompt. Not sent: review it there and press Enter. "
-             "Only when the agent is idle."),
+             "Only when the agent is idle. On a delivered message (✓), types it in again."),
             ("t", "Discard", "Drop the selected message without delivering it (or clear a delivered one)."),
         ]),
         ("Agents", [
@@ -2277,6 +2277,7 @@ class Board(Copying, App):
 
     def action_goto(self) -> None:
         alias = None
+        resend: list[dict] = []
         on_agents = self.query_one(TabbedContent).active == "tab_agents"
         if on_agents:
             table = self.query_one("#agents", DataTable)
@@ -2286,9 +2287,7 @@ class Board(Copying, App):
             m = self._msg_cursor()
             if not m:
                 return
-            if m.get("delivered_at"):
-                self.notify(f"Already delivered {_ago(m['delivered_at'])}.")
-                return
+            resend = [m] if m.get("delivered_at") else []  # g on a delivered message types it again.
             alias = m["to"]
             on_agents = True  # Deliver what's waiting for that agent; no task prompt.
         else:
@@ -2320,7 +2319,7 @@ class Board(Copying, App):
         owned = [t for t in self.graph.get("tasks", []) if alias in t.get("owners", [])]
         about = task if task and not on_agents else None
         try:
-            plan = launch.plan_prompt(r, about, owned, self.graph)
+            plan = launch.plan_prompt(r, about, owned, self.graph, resend)
         except Exception as e:
             self.notify(f"Couldn't check {alias}: {e}", severity="error")
             return

@@ -92,12 +92,12 @@ GRAPH_SCHEMA = {
         },
         "alerts": {
             "type": "array",
-            "description": "Things the human should act on: unowned needs, conflicts, a change that affects another agent",
+            "description": "Few and important: only what the human must act on soon that the tasks don't already show. Usually empty or a handful.",
             "items": {
                 "type": "object",
                 "properties": {
                     "id": {"type": "string", "description": "Stable short id like L4; reuse the previous alert's id for the same issue"},
-                    "severity": {"type": "string", "enum": ["info", "warn", "critical"]},
+                    "severity": {"type": "string", "enum": ["warn", "critical"]},
                     "text": {"type": "string"},
                     "agents": {"type": "array", "items": {"type": "string"}},
                     "task_ids": {"type": "array", "items": {"type": "string"}},
@@ -136,9 +136,23 @@ ignore the rest of an agent's work. If there is no scope, include everything.
 - Group tasks into concerns. A concern is crosscutting when it spans more than one project.
 - Add `depends_on` edges when one task cannot finish until another does, including when one agent's \
 `needs` matches another agent's `provides`, or when a change in one project forces a change elsewhere.
-- When a `need` has no task or owner anywhere, create an unowned task for it and raise an alert.
-- Raise alerts for: unowned needs, two agents making conflicting changes, an agent's change that \
-another agent probably doesn't know about, and agents blocked on each other.
+- When a `need` has no task or owner anywhere, create an unowned task for it.
+- Alerts are FEW and IMPORTANT. The tasks already show status, owners, dependencies and what \
+waits on whom, so never raise an alert that restates a task: if the issue is (or can be) a task, \
+put it in that task (its status, owners, dependencies, or a line in its detail such as "waiting \
+on the human's go-ahead") instead. Raise an alert only when the human must act soon and the task \
+list wouldn't make that obvious:
+  - a security exposure (a leaked or burned secret, credentials in git): critical;
+  - an action about to hit production or live shared infrastructure that looks unsafe or unreviewed;
+  - two agents making conflicting changes, or one agent's change that will break another agent's \
+work and it probably doesn't know;
+  - agents blocked on each other (a deadlock), or a P0/P1 task (see priority below) that is \
+unowned, blocked or stuck;
+  - an agent contradicting the human's note, or working on a task explicitly set done or dropped.
+  Not alerts: an unowned task, work waiting on the human's decision, deploy or approval, a change \
+not yet verified or tested, follow-ups, open questions, runbook or doc gaps, progress summaries. \
+Those belong in the tasks. Keep at most 5 alerts per Mission, the most important; one alert per \
+issue, short, naming what to do. Drop previous alerts that no longer meet this bar.
 - An agent with `summary_problem` has no usable status record right now (spook couldn't read it): \
 keep its tasks from the previous graph as they are; don't drop or reassign them for lack of evidence. \
 Spook raises its own alert about it, so don't.

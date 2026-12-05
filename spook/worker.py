@@ -699,6 +699,8 @@ def _fingerprint(records: list[dict], mission: str) -> str:
     key += [sorted(summary_problems(mission).items())]
     # The human's notes and tags feed the graph, so changing them warrants a rebuild.
     key += [notes.load(mission), tags.load(mission)]
+    # A new graph prompt or schema (a spook update) rebuilds too, so it takes effect without waiting for agents.
+    key += [hashlib.sha1((analyze.GRAPH_SYSTEM + json.dumps(analyze.GRAPH_SCHEMA, sort_keys=True)).encode()).hexdigest()]
     return hashlib.sha1(json.dumps(key, sort_keys=True).encode()).hexdigest()
 
 

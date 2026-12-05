@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import time
 import subprocess
 from pathlib import Path
 
@@ -118,3 +119,14 @@ def toggle_board() -> None:
         sock("layout.set_split_ratio", {"tab_id": tab, "path": hit[1], "ratio": ratio})
     if prev:
         sock("pane.focus", {"pane_id": prev})
+
+
+TYPE_CHUNK = 200
+
+
+def type_text(pane_id: str, text: str) -> None:
+    """Type text into a pane's input without pressing Enter. Sent in small pieces: Claude Code
+    drops the start of one large burst of input (a 1,500-character prompt arrived as its last 500)."""
+    for i in range(0, len(text), TYPE_CHUNK):
+        call("pane", "send-text", pane_id, text[i:i + TYPE_CHUNK])
+        time.sleep(0.05)

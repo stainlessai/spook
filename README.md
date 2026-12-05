@@ -18,11 +18,14 @@ unowned task, which happens only after you confirm it (see below).
   than one project) marked. Each task shows its status, projects, owning
   agent, what it waits on, what it blocks and the evidence for it.
   Completed tasks stay on the board with a green ✓ until you hide them.
-- **Alerts:** what needs your attention:
-  - needs that no agent owns
-  - two agents changing the same thing
-  - a change that another agent probably doesn't know about
-  - agents blocked on each other
+- **Alerts:** few and important: only what needs you soon that the tasks
+  don't already show (at most 5 per Mission). Anything a task can carry
+  (unowned work, waiting on your decision, untested changes) stays in the task.
+  - leaked or burned secrets (critical)
+  - an unsafe or unreviewed action about to hit production or live infrastructure
+  - two agents changing the same thing, or a change that breaks another agent's work
+  - agents blocked on each other; a P0 or P1 task that is unowned, blocked or stuck
+  - an agent contradicting your note, or working on a task you closed
 - **Agents:** each agent's goal, current summary, work items, what it needs
   from other projects, what it provides to them, and open questions.
 - **Activity:** every background analysis call, live, with timing, cost,
@@ -386,7 +389,7 @@ waiting), with ✉ counts on the recipient in the Agents tab and on the task.
 Press `g` on the message, or on the recipient, and spook types it into that
 agent's input box along with anything else it hasn't seen. It's typed, not
 sent: you read it and press Enter. Delivered messages stay in the tab, marked
-✓. `t` on a message discards it. Messages are one line each and are never
+✓; `g` on one types it in again. `t` on a message discards it. Messages are one line each and are never
 given to spook's models.
 
 ### Chat
