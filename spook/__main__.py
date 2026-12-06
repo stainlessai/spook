@@ -50,7 +50,7 @@ import sys
 import time
 
 from . import herdr, messages, missions
-from .paths import log, read_json, state_dir
+from .paths import log, read_json, session_name, state_dir
 from .analyze import STATUS
 from .worker import (
     FINISHED, mark_gone, reassign_closed, add_task, enqueue, live_agents, mission_records, rebuild_graph, release_status, run_worker,
@@ -427,6 +427,9 @@ def cmd_guide() -> None:
                "or ask the human to add you (w on the board).\n")
     else:
         ctx = f"## You\nYou're not in a herdr pane; commands act on the active Mission ({missions.active()}).\n"
+    if session_name() != "default":
+        ctx += (f"This is herdr session '{session_name()}': its Missions, tasks and agents are separate "
+                "from other herdr sessions'.\n")
     print(GUIDE.replace("{context}", ctx))
 
 
@@ -474,6 +477,7 @@ def cmd_install_cli(argv: list[str]) -> None:
 
 
 def cmd_status() -> None:
+    print(f"herdr session: {session_name()}  (each herdr session has its own Missions and agents)")
     print(f"state: {state_dir()}")
     act = missions.active()
     for mid, m in missions.all_missions().items():

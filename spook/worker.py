@@ -171,8 +171,10 @@ def update_agent(a: dict, ws_labels: dict[str, str], retry: bool = False) -> boo
         path_in_repo=rel,
         agent_status=a.get("agent_status"),
         terminal_title=a.get("terminal_title_stripped"),
+        agent_kind=a.get("agent") or (a.get("agent_session") or {}).get("agent"),
+        herdr_socket=herdr.session_socket(),
     )
-    tpath = find_transcript(sid, cwd)
+    tpath = find_transcript(sid, cwd, session_path(a))
     if not tpath:
         rec["error"] = "transcript not found"
         write_json(path, rec)
@@ -566,8 +568,15 @@ def board_panes() -> set[str]:
 
 # ---------------------------------------------------------------- main step
 
+def session_path(a: dict) -> str | None:
+    """The transcript path herdr reported with an agent's session, if any."""
+    sess = a.get("agent_session") or {}
+    return sess.get("path") or sess.get("agent_session_path") or None
+
+
 def live_agents() -> list[dict]:
-    """Claude agents herdr reports, minus spook's own board panes."""
+    """Agents herdr reports with a session id (Claude Code, and Antigravity with herdr's
+    antigravity-cli integration), minus spook's own board panes."""
     panes = board_panes()
     return [a for a in herdr.agents()
             if (a.get("agent_session") or {}).get("value") and a["pane_id"] not in panes]
@@ -580,9 +589,17 @@ def mark_gone(live_all: list[dict] | None = None) -> list[str]:
     if live_all is None:
         live_all = live_agents()
     live_ids = {a["agent_session"]["value"] for a in live_all}
+    # Only this herdr session's agents: another session's agents aren't in its list,
+    # and they haven't closed.
+    records = [(p, r) for p in (state_dir() / "agents").glob("*.json")
+               if herdr.same_session((r := read_json(p, {})).get("herdr_socket"))]
+    if not live_ids and any(not r.get("gone") for _, r in records):
+        # herdr lists no agents at all, yet some here were open. More likely herdr is
+        # starting or restarting than everything closing at once: change nothing.
+        log(f"herdr ({herdr.session_socket()}) lists no agents; not marking any closed")
+        return []
     closed = []
-    for p in (state_dir() / "agents").glob("*.json"):
-        r = read_json(p, {})
+    for p, r in records:
         gone = r.get("session_id") not in live_ids
         if r.get("gone") != gone:
             r["gone"] = gone

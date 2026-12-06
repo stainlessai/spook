@@ -15,19 +15,45 @@ _POINTER = Path.home() / ".local" / "state" / "spook" / "state_dir.txt"
 _FALLBACK = Path.home() / ".local" / "state" / "spook"
 
 
-def state_dir() -> Path:
+def _base_dir() -> Path:
     """HERDR_PLUGIN_STATE_DIR when herdr launched us; otherwise the last one herdr gave us."""
-    env = os.environ.get("SPOOK_STATE_DIR") or os.environ.get("HERDR_PLUGIN_STATE_DIR")
+    env = os.environ.get("HERDR_PLUGIN_STATE_DIR")
     if env:
         p = Path(env)
-        if os.environ.get("HERDR_PLUGIN_STATE_DIR"):
-            _POINTER.parent.mkdir(parents=True, exist_ok=True)
-            if not _POINTER.exists() or _POINTER.read_text().strip() != str(p):
-                _POINTER.write_text(str(p))
+        _POINTER.parent.mkdir(parents=True, exist_ok=True)
+        if not _POINTER.exists() or _POINTER.read_text().strip() != str(p):
+            _POINTER.write_text(str(p))
     elif _POINTER.exists():
         p = Path(_POINTER.read_text().strip())
     else:
         p = _FALLBACK
+    return p
+
+
+def session_name() -> str:
+    """The herdr session this process belongs to: "default", or the NAME of
+    `herdr --session NAME`. Each session has its own spook state."""
+    from .herdr import DEFAULT_SOCKET, session_socket  # herdr.py imports nothing from spook
+    sock = Path(session_socket())
+    if sock == Path(os.path.realpath(DEFAULT_SOCKET)):
+        return "default"
+    if sock.parent.parent.name == "sessions":  # ~/.config/herdr/sessions/NAME/herdr.sock
+        return sock.parent.name
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in str(sock.parent)).strip("_") or "default"
+
+
+def state_dir() -> Path:
+    """Where this herdr session's state lives. The default session uses herdr's plugin
+    state dir itself; a named session (`herdr --session NAME`) uses sessions/NAME inside
+    it, so each session has its own Missions, boards and agents. SPOOK_STATE_DIR
+    overrides all of this (tests)."""
+    if os.environ.get("SPOOK_STATE_DIR"):
+        p = Path(os.environ["SPOOK_STATE_DIR"])
+    else:
+        p = _base_dir()
+        name = session_name()
+        if name != "default":
+            p = p / "sessions" / name
     p.mkdir(parents=True, exist_ok=True)
     (p / "agents").mkdir(exist_ok=True)
     return p
@@ -35,7 +61,8 @@ def state_dir() -> Path:
 
 def config_dir() -> Path:
     env = os.environ.get("HERDR_PLUGIN_CONFIG_DIR")
-    p = Path(env) if env else state_dir()
+    p = Path(env) if env else (Path(os.environ["SPOOK_STATE_DIR"]) if os.environ.get("SPOOK_STATE_DIR")
+                               else _base_dir())  # One config for every session.
     p.mkdir(parents=True, exist_ok=True)
     return p
 

@@ -21,7 +21,7 @@ from textual.widgets import (
 
 from . import activity, chat, herdr, launch, messages, missions, notes, tags
 from .popout import Copying, DetailModal
-from .paths import read_json, state_dir, write_json
+from .paths import session_name, read_json, state_dir, write_json
 from .worker import (
     delete_forever, dismiss_alert, live_agents, load_added, load_dismissed, load_edits, load_overrides,
     load_takeovers, load_task_times, restore_alert, load_trash, mission_records, restore_task, summary_problems,
@@ -142,8 +142,9 @@ class AgentPicker(ModalScreen[None]):
         for a in self.agents:
             sid = a["agent_session"]["value"]
             others = [names[m] for m in missions.missions_for_session(sid) if m != mid]
+            kind = a.get("agent") or "claude"
             label = f"{aliases.get(sid, '··')}  {ws_labels.get(a['workspace_id'], a['workspace_id'])} · " \
-                    f"{(a.get('terminal_title_stripped') or '')[:40]}"
+                    f"{(a.get('terminal_title_stripped') or '')[:40]}" + (f"  ({kind})" if kind != "claude" else "")
             if others:
                 label += f"  (also on: {', '.join(others)})"
             items.append((label, sid, sid in mine))
@@ -946,10 +947,23 @@ class Board(Copying, App):
         self._register_pane(True)
         self.poll()
         self.set_interval(1, self.poll)
+        self._ghost_ws = herdr.workspace_of(os.environ["HERDR_PANE_ID"]) if os.environ.get("HERDR_PANE_ID") else None
+        self._show_ghost()
+        self.set_interval(herdr.BOARD_TOKEN_TTL_MS / 3000, self._show_ghost)
         tree.focus()
+
+    def _show_ghost(self) -> None:
+        """Keep the 👻 on this workspace in herdr's sidebar while the board is open."""
+        if self._ghost_ws:
+            herdr.mark_board(self._ghost_ws, True)
 
     def on_unmount(self) -> None:
         self._register_pane(False)
+        ws = getattr(self, "_ghost_ws", None)
+        # Another board may still be open in this workspace; it puts the ghost back
+        # within a refresh.
+        if ws:
+            herdr.mark_board(ws, False)
 
     def _register_pane(self, on: bool) -> None:
         """Tell the worker which pane is the board so it never analyzes it as an agent."""
@@ -1119,7 +1133,9 @@ class Board(Copying, App):
         n_a = len(g.get("alerts", []))
         name = missions.info()["name"]
         n_closed = len([r for r in self.records.values() if r.get("gone")])
-        left = Text.assemble((name, "bold"), f" · {len(self.records) - n_closed} agents"
+        sess = session_name()
+        left = Text.assemble((f"[{sess}] " if sess != "default" else "", "bold magenta"),
+                             (name, "bold"), f" · {len(self.records) - n_closed} agents"
                              + (f" ({n_closed} closed)" if n_closed else "")
                              + f" · {n_t} open · {n_done} done · {n_a} alerts")
         n_p0 = len([x for x in g.get("tasks", []) if x.get("priority") == 0
@@ -1670,7 +1686,8 @@ class Board(Copying, App):
             n = len([m for m in getattr(self, "inbox", []) if m["to"] == alias])
             dim = "grey50" if r.get("gone") else ""
             table.add_row(Text.assemble((alias, dim), (f" ✉{n}", "bold sky_blue1") if n else ""),
-                          Text(r["workspace"], style=dim),
+                          Text(r["workspace"] + (f" ({r['agent_kind']})" if r.get("agent_kind") not in (None, "claude")
+                                                 else ""), style=dim),
                           Text("closed", style="grey50 italic") if r.get("gone") else (r.get("agent_status") or "?"),
                           Text("no summary", style="bold red") if alias in getattr(self, "problems", {})
                           else Text(rec.get("phase", ""), style=dim), Text(rec.get("title", ""), style=dim), key=alias)

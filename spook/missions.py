@@ -1,6 +1,6 @@
 """Missions: named, scoped groupings of agents, each with its own task graph.
 
-An agent (a Claude session) can be on any number of Missions. Agent summaries are
+An agent (a Claude Code or Antigravity session) can be on any number of Missions. Agent summaries are
 shared; each Mission keeps its own graph and the human's decisions about it in
 missions/<id>/.
 
@@ -18,6 +18,7 @@ import shutil
 import time
 from pathlib import Path
 
+from . import herdr
 from .paths import file_lock, log, read_json, state_dir, write_json
 
 # Files that belong to one Mission (they lived at the state root before Missions).
@@ -190,7 +191,7 @@ def add_agent(mission: str, agent: dict) -> None:
         m = members(mission)
         m.setdefault(sid, {"added_at": time.time()})
         m[sid].update(pane_id=agent.get("pane_id"), workspace=agent.get("workspace_id"),
-                      title=agent.get("terminal_title_stripped"))
+                      title=agent.get("terminal_title_stripped"), herdr_socket=herdr.session_socket())
         _save_members(mission, m)
 
 
@@ -198,7 +199,8 @@ def add_pending_pane(mission: str, pane_id: str) -> None:
     """For an agent we just started whose session id herdr hasn't reported yet."""
     with _lock():
         m = members(mission)
-        m[f"pane:{pane_id}"] = {"pane_id": pane_id, "pending": True, "added_at": time.time()}
+        m[f"pane:{pane_id}"] = {"pane_id": pane_id, "pending": True, "added_at": time.time(),
+                                "herdr_socket": herdr.session_socket()}
         _save_members(mission, m)
 
 
@@ -237,6 +239,8 @@ def follow_sessions(live: list[dict]) -> None:
             m = members(mid)
             changed = False
             for sid, entry in list(m.items()):
+                if not herdr.same_session(entry.get("herdr_socket")):
+                    continue  # Pane ids repeat across herdr sessions; only follow our own.
                 a = by_pane.get(entry.get("pane_id"))
                 if sid in live_sids:
                     # Refresh where it lives now.
@@ -252,7 +256,8 @@ def follow_sessions(live: list[dict]) -> None:
                     continue
                 m.pop(sid)
                 m[new_sid] = {**entry, "pending": False, "pane_id": a["pane_id"],
-                              "workspace": a.get("workspace_id"), "title": a.get("terminal_title_stripped")}
+                              "workspace": a.get("workspace_id"), "title": a.get("terminal_title_stripped"),
+                              "herdr_socket": herdr.session_socket()}
                 m[new_sid].pop("pending", None)
                 if not sid.startswith("pane:"):
                     aliases = read_json(aliases_path, {})

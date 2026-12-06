@@ -7,8 +7,8 @@
 A [herdr](https://herdr.dev) plugin for people running many coding agents at
 once on work that cuts across projects.
 
-Spook reads the Claude Code conversations of the agents you choose and
-summarizes each one. It groups them into **Missions**, and builds a task board
+Spook reads the conversations of the agents you choose (Claude Code and
+Antigravity CLI) and summarizes each one. It groups them into **Missions**, and builds a task board
 per Mission with concerns, tasks, dependencies and alerts. The board docks on
 the right of your herdr tab.
 
@@ -45,7 +45,8 @@ agent finishes a turn
   → spook hook: is this agent on a Mission? queue the pane
   → worker (one at a time; bursts are batched):
       1. read only the new lines of that agent's transcript
-         (~/.claude/projects/<dir>/<session-id>.jsonl)
+         (Claude Code: ~/.claude/projects/<dir>/<session-id>.jsonl;
+          Antigravity: ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl)
       2. digest them: user asks, agent replies, files edited, commands run
       3. claude -p  → update that agent's summary
       4. claude -p  → rebuild the task graph of each Mission the agent is on
@@ -75,7 +76,8 @@ agent finishes a turn
 - herdr ≥ 0.9
 - [uv](https://docs.astral.sh/uv/) (installs Python 3.11+ and Textual on
   first run)
-- Claude Code (`claude`) logged in
+- Claude Code (`claude`) logged in: spook's own analysis runs through it,
+  whichever agents you watch
 - macOS or Linux
 
 ## Install
@@ -100,12 +102,28 @@ description = "spook board"
 herdr server reload-config
 ```
 
+To see a 👻 next to each workspace in herdr's sidebar that has a board open,
+add the `$spook` token to the sidebar's Space rows (this is herdr's default
+layout plus the token), then reload the config again:
+
+```toml
+[ui.sidebar.spaces]
+rows = [
+  ["state_icon", "workspace", "$spook"],
+  ["branch", "git_status"],
+]
+```
+
+An open board refreshes the ghost every 20 seconds, and clears it when it
+closes. If a board dies without cleaning up, the ghost lapses within a minute.
+
 ### Set up your agents
 
-Spook builds the board by reading **Claude Code** conversations. Any agent
-that can run shell commands can also *use* the board: add and finish tasks,
-update them, and leave messages with the `spook` command (see "Adding tasks
-from an agent"). Set up each kind of agent you run.
+Spook builds the board by reading the conversations of **Claude Code** and
+**Antigravity CLI** agents. Any agent that can run shell commands can also
+*use* the board: add and finish tasks, update them, and leave messages with the
+`spook` command (see "Adding tasks from an agent"). Set up each kind of agent
+you run.
 
 First, install the command once, for every agent:
 
@@ -153,13 +171,22 @@ delivers it, so don't wait for a reply in the same turn.
 
 #### Antigravity CLI (`agy`)
 
-Spook doesn't read Antigravity conversations, so `agy` agents aren't
-summarized and can't be added to a Mission with `w`. They can still use the
-board with the `spook` command.
+Spook reads `agy` conversations like Claude's, once herdr can tell it which
+conversation runs in each pane. On the board, Antigravity agents are marked
+`(agy)`.
 
-1. Add the same pointer line to Antigravity's global rules file,
+1. Install herdr's Antigravity integration, then restart `agy` in its panes:
+
+   ```sh
+   herdr integration install antigravity-cli
+   ```
+
+   It adds a hook that reports each conversation to herdr when `agy` gets a
+   prompt. Until an `agy` pane has had a prompt, it doesn't show in `w`.
+   `herdr integration uninstall antigravity-cli` removes it.
+2. Add the same pointer line to Antigravity's global rules file,
    `~/.gemini/GEMINI.md` (or a project's `GEMINI.md` or `AGENTS.md`).
-2. Let its sandbox reach spook. `agy` runs shell commands in a sandbox that
+3. Let its sandbox reach spook. `agy` runs shell commands in a sandbox that
    only allows its own project folder, so `spook` fails there with
    "Operation not permitted". Add three folders to its workspace:
 
@@ -180,8 +207,8 @@ board with the `spook` command.
 
 #### Other agents
 
-Same idea as Antigravity: spook doesn't read their conversations, but they
-can use the `spook` command.
+Spook doesn't read their conversations yet, so they aren't summarized and
+can't join a Mission. They can still use the board with the `spook` command.
 
 - Put the pointer line in the rules file the agent reads, e.g. `AGENTS.md`
   (Codex reads `~/.codex/AGENTS.md`).
@@ -236,6 +263,19 @@ arrows, tabs) don't ask.
 
 All commands, with short descriptions, are in the **Help** tab (`?` opens
 it and goes back). The bottom bar points there.
+
+### herdr sessions
+
+Each herdr session (`herdr --session NAME`) has its own spook: its own
+Missions, boards, agent ids, notes and chat, and only that session's agents.
+The default session (plain `herdr`) keeps its state in herdr's plugin state
+directory; a named session keeps its own in `sessions/NAME/` inside it, and
+starts with an empty Mission. When you're not in the default session, the
+board's status line starts with `[NAME]`, and `spook status` names the
+session.
+
+An agent is only marked closed by spook running in its own session, so
+starting or using another session never touches this one's agents or tasks.
 
 ### Missions
 
@@ -559,7 +599,8 @@ key in your environment instead.
 ## State
 
 The board holds no state, so closing it loses nothing. Everything lives in
-herdr's plugin state directory (`~/.local/state/herdr/plugins/spook/`):
+herdr's plugin state directory (`~/.local/state/herdr/plugins/spook/`), one
+state per herdr session (see "herdr sessions"):
 
 Shared:
 
@@ -614,8 +655,10 @@ place.
   shows why, and Activity shows the rejected calls.
 - **"Operation not permitted" when an agent runs `spook`.** The agent runs
   commands in a sandbox. See "Antigravity CLI" under "Set up your agents".
-- **An agent is missing from the picker.** Only Claude Code panes that herdr
-  reports with a session id can be added. See `herdr agent list`.
+- **An agent is missing from the picker.** Only Claude Code and Antigravity
+  panes that herdr reports with a session id can be added. See `herdr agent
+  list`. For `agy`, install herdr's integration (see "Antigravity CLI") and
+  give the agent a prompt.
 
 ## Layout
 
@@ -627,7 +670,7 @@ spook/
   __main__.py       CLI: hook, sync, track, untrack, mission, open, board, status
   missions.py       Missions: registry, membership, session following, migration
   worker.py         queue, locking, per-agent updates, graph rebuild
-  transcript.py     find transcripts, digest new lines
+  transcript.py     find transcripts (Claude Code, Antigravity), digest new lines
   analyze.py        prompts, JSON schemas, claude -p calls
   activity.py       background call log
   launch.py         start an agent for a task; briefs; deliver notes on g
