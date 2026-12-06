@@ -85,10 +85,33 @@ agent finishes a turn
 ```sh
 git clone <this repo> spook
 herdr plugin link ./spook
+spook/bin/spook install-cli
 ```
 
-Bind a key to toggle the board in `~/.config/herdr/config.toml`
-(`prefix+s` is taken by herdr's settings):
+`install-cli` sets up the rest, asking before each step:
+
+1. A `spook` command in `~/.local/bin`, so you and your agents can run it from
+   any directory.
+2. A key in herdr's config to open and close the board: `prefix+shift+s`
+   (`prefix+s` is taken by herdr's settings).
+3. A 👻 in herdr's sidebar next to each workspace with a board open.
+4. A one-line pointer to `spook guide` in `~/.claude/CLAUDE.md` (see "Set up
+   your agents").
+
+Flags answer the questions instead: `--keys`/`--no-keys`,
+`--sidebar`/`--no-sidebar`, `--claude-md`/`--no-claude-md`. Run it again any
+time; steps that are already done are left alone.
+
+Steps 2 and 3 edit herdr's `config.toml` (`~/.config/herdr/config.toml`, or
+`$HERDR_CONFIG_PATH`). spook only adds to it:
+- herdr validates the result (`herdr config check`) before it replaces the
+  file.
+- The old file is kept as `config.toml.bak-spook-<time>`.
+- herdr reloads its config afterwards.
+- If the edit isn't safe, e.g. your Space rows use styled tokens, spook
+  changes nothing and prints what to add.
+
+By hand, the same two changes are:
 
 ```toml
 [[keys.command]]
@@ -96,26 +119,17 @@ key = "prefix+shift+s"
 type = "plugin_action"
 command = "spook.open"
 description = "spook board"
-```
 
-```sh
-herdr server reload-config
-```
-
-To see a 👻 next to each workspace in herdr's sidebar that has a board open,
-add the `$spook` token to the sidebar's Space rows (this is herdr's default
-layout plus the token), then reload the config again:
-
-```toml
-[ui.sidebar.spaces]
+[ui.sidebar.spaces]          # herdr's default Space rows, plus the ghost
 rows = [
   ["state_icon", "workspace", "$spook"],
   ["branch", "git_status"],
 ]
 ```
 
-An open board refreshes the ghost every 20 seconds, and clears it when it
-closes. If a board dies without cleaning up, the ghost lapses within a minute.
+then `herdr server reload-config`. An open board refreshes the ghost every 20
+seconds and clears it when it closes; if a board dies without cleaning up, the
+ghost lapses within a minute.
 
 ### Set up your agents
 
@@ -125,14 +139,8 @@ Spook builds the board by reading the conversations of **Claude Code** and
 `spook` command (see "Adding tasks from an agent"). Set up each kind of agent
 you run.
 
-First, install the command once, for every agent:
-
-```sh
-bin/spook install-cli
-```
-
-This writes a small `spook` command to `~/.local/bin`, so agents can run it
-from any directory.
+Every agent uses the `spook` command that `install-cli` puts in
+`~/.local/bin` (see Install).
 
 Agents learn the rest from `spook guide`, an introduction written for them:
 what spook is, the ids, which Missions the calling agent is on, and how to add,
@@ -562,7 +570,7 @@ bin/spook mission use M2
 bin/spook track --workspace w3          # add that workspace's agents to the active Mission
 bin/spook track --pane w3:p2 --mission M2
 bin/spook task add "Update the client" --depends T4 --mission M2
-bin/spook install-cli                   # a `spook` command in ~/.local/bin (+ CLAUDE.md pointer)
+bin/spook install-cli                   # `spook` in ~/.local/bin; herdr key and sidebar ghost; CLAUDE.md pointer
 bin/spook guide                         # what agents read to learn spook
 ```
 
@@ -676,7 +684,8 @@ spook/
   launch.py         start an agent for a task; briefs; deliver notes on g
   notes.py          task notes and their delivery to agents
   chat.py           the Chat tab: questions about the board, reading agents on request, board changes
-  herdr.py          herdr CLI/socket helpers, docking
+  herdr.py          herdr CLI/socket helpers, docking, sidebar ghost
+  herdr_config.py   install-cli's edits to herdr's config.toml (key, sidebar)
   tui.py            the Textual board
 ```
 

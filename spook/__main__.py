@@ -32,10 +32,11 @@
   agents [--mission ID]
                        the Mission's agents: id, status, workspace, what they're doing
   guide                for agents: what spook is and how to use it (read this first)
-  install-cli [--claude-md | --no-claude-md]
-                       put a `spook` command in ~/.local/bin so agents can run it, and
-                       (asked, or with --claude-md) add a one-line pointer to `spook guide`
-                       to ~/.claude/CLAUDE.md
+  install-cli [--keys | --no-keys] [--sidebar | --no-sidebar] [--claude-md | --no-claude-md]
+                       put a `spook` command in ~/.local/bin so agents can run it. Then
+                       (each asked, or set by its flag) bind prefix+shift+s to the board and
+                       add the sidebar 👻 in herdr's config (validated by herdr, backed up),
+                       and add a one-line pointer to `spook guide` to ~/.claude/CLAUDE.md
   open                 dock the board on the right of the current tab (or close it)
   board                run the board UI in this terminal
   detail               the board's detail, popped out (z on the board opens it)
@@ -49,7 +50,7 @@ import os
 import sys
 import time
 
-from . import herdr, messages, missions
+from . import herdr, herdr_config, messages, missions
 from .paths import log, read_json, session_name, state_dir
 from .analyze import STATUS
 from .worker import (
@@ -462,18 +463,45 @@ def cmd_install_cli(argv: list[str]) -> None:
     print(f"Wrote {target}")
     if os.path.dirname(target) not in os.environ.get("PATH", "").split(":"):
         print("~/.local/bin isn't on your PATH; add it so agents can run `spook`.")
+    edits = []
+    if _ask(argv, "keys", f"\nBind {herdr_config.DEFAULT_KEY} to open and close the board in herdr's config "
+                          f"({herdr_config.config_path()})?"):
+        edits.append(("keybinding", herdr_config.add_key))
+    if _ask(argv, "sidebar", "\nShow a 👻 in herdr's sidebar next to workspaces with a board open "
+                             "(adds $spook to the sidebar's Space rows)?"):
+        edits.append(("sidebar ghost", herdr_config.add_sidebar))
+    if edits:
+        _herdr_config_step(edits)  # One write, one backup.
     md = os.path.expanduser("~/.claude/CLAUDE.md")
-    if "--no-claude-md" in argv:
-        return
-    if "--claude-md" not in argv:
-        if not sys.stdin.isatty():
-            print(f"Agents learn spook from `spook guide`. To point every agent at it, run "
-                  f"`spook install-cli --claude-md` (adds one line to {md}).")
-            return
-        print(f"\nSo agents know about spook, add this line to {md}?\n  {POINTER}")
-        if input("[y/N] ").strip().lower() not in ("y", "yes"):
-            return
-    _add_pointer(md)
+    if _ask(argv, "claude-md", f"\nSo agents know about spook, add this line to {md}?\n  {POINTER}"):
+        _add_pointer(md)
+
+
+def _ask(argv: list[str], flag: str, question: str) -> bool:
+    """--FLAG says yes, --no-FLAG says no; otherwise ask, or (no terminal) skip and say how."""
+    if f"--no-{flag}" in argv:
+        return False
+    if f"--{flag}" in argv:
+        return True
+    if not sys.stdin.isatty():
+        print(f"Skipped: {question.strip().splitlines()[0]} Run `spook install-cli --{flag}` to do it.")
+        return False
+    print(question)
+    return input("[y/N] ").strip().lower() in ("y", "yes")
+
+
+def _herdr_config_step(edits: list) -> None:
+    try:
+        done, manual = herdr_config.apply(edits)
+    except herdr_config.Unsafe as e:
+        done, manual = [], [str(e)]
+    if done:
+        print("Updated herdr's config: " + "; ".join(done))
+    already = [n for n, _ in edits if n not in done and not any(m.startswith(n) for m in manual)]
+    if already and not any(m.startswith("herdr ") for m in manual):
+        print(f"herdr's config already has: {', '.join(already)}.")
+    for m in manual:
+        print(f"Not changed automatically. {m}")
 
 
 def cmd_status() -> None:
