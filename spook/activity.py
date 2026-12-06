@@ -72,6 +72,8 @@ def load(limit: int = 300) -> tuple[list[dict], list[dict]]:
             c = calls[e["id"]]
             c.update(state="done" if e.get("ok") else "error", ended=e["ts"],
                      duration_ms=e.get("duration_ms"), cost=e.get("cost"), error=e.get("error"))
+        elif e["ev"] == "call_changes" and e["id"] in calls:  # Board changes a chat answer made.
+            calls[e["id"]].setdefault("changes", []).extend(e.get("changes", []))
         elif e["ev"] == "call_reject" and e["id"] in calls:
             calls[e["id"]].update(state="error", error=e.get("error"))
         elif e["ev"] == "sync":

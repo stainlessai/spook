@@ -3,11 +3,16 @@
 Each question goes to the model with the board as context: the task graph, every
 agent's summary, the human's notes, tags and decisions, and the chat so far. When the
 summaries aren't enough (or the human asks), the model can ask to read specific agents'
-conversations; spook digests those transcripts and asks again. No tools: the model
-can't run anything or change the board. Messages between agents are left out, as in
-every other analysis call.
+conversations; spook digests those transcripts and asks again. Messages between agents
+are left out, as in every other analysis call.
 
-missions/<id>/chat.json: [{"role": "user"|"assistant"|"error", "text", "at", "read": [alias], "cost"}]
+The model can't run anything, but it can change the board when the human asks: its answer
+carries `actions` (tag, status, priority, note, dependencies, trash), which spook applies
+the way the board's own keys do, so they stick through re-analysis. Trash waits for the
+human to confirm. It can't message or type to agents.
+
+missions/<id>/chat.json: [{"role": "user"|"assistant"|"error", "text", "at", "read": [alias], "cost",
+  "changes": [str], "skipped": [str], "trash": [task id], "trash_state": "asking"|"done"|"declined"}]
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ import json
 import time
 from pathlib import Path
 
-from . import analyze, missions, notes, tags
+from . import activity, analyze, missions, notes, tags
 from .paths import file_lock, load_config, read_json, write_json, state_dir
 from .transcript import digest_lines, find_transcript, fit_budget, read_new_lines
 
@@ -31,23 +36,45 @@ tags and explicit decisions, and the chat so far. Rules:
 - Answer only from what you're given. Cite task ids (T12) and agents (A3).
 - Say plainly when the board doesn't know something (e.g. a deploy nobody reported), and what \
 would settle it: which agent to ask, or what the human could check.
-- You can't take actions. You may suggest them: `c` marks a task done, `g` jumps to an agent \
-and types a prompt, `n` adds a note, `spook task add/update` from an agent.
+- You can change the board when the human asks you to (or agrees to a change you suggested), \
+through `actions`, one per task and change:
+  - `tag` / `untag`: value is one word (letters, digits, - . _). Reuse existing tags' spelling.
+  - `status`: value is open, in_progress, blocked, done or dropped.
+  - `priority`: value is 0, 1, 2... (0 = P0, drop everything), or "" to clear it.
+  - `note`: value is the note text, written as the human's note on the task.
+  - `add_depends` / `remove_depends`: value is comma-separated task ids this task waits on.
+  - `trash`: removes the task from the board (value ""). When asked, put it in `actions` right \
+away: spook shows the human a confirm dialog before trashing, so don't ask for confirmation in \
+your answer. Mention any side effect worth knowing (e.g. other tasks depend on it).
+- Only change what the human asked for; never as a side effect of answering a question. If it's \
+unclear which tasks they mean, ask instead of guessing. Bulk requests are fine: one action per task.
+- What you set sticks through spook's re-analysis, like the human's own edits. spook lists every \
+change under your answer, so mention them briefly; don't claim a change you didn't put in `actions`.
+- You can't add tasks, or message, start or type to agents. Suggest it instead: `g` jumps to an \
+agent and types a prompt; agents add tasks with `spook task add`.
 - A task's `priority` is set by people: 0 (P0) is the highest (drop everything), then 1, 2, ...; \
 tasks without one come after. Weigh it when asked what matters or what's next.
 - Be brief and concrete. Markdown is fine: short lists, no big headings.
 - If answering properly needs an agent's actual conversation (the human asks for detail, or the \
 records don't cover it but an agent's conversation likely does), list those agents in \
 `read_agents` (at most 2) and keep `answer` to one line saying what you'll check; spook then \
-gives you their conversations. Otherwise leave `read_agents` empty."""
+gives you their conversations, and leave `actions` empty. Otherwise leave `read_agents` empty."""
+
+OPS = ["tag", "untag", "status", "priority", "note", "add_depends", "remove_depends", "trash"]
 
 SCHEMA = {
     "type": "object",
     "properties": {
         "answer": {"type": "string"},
         "read_agents": {"type": "array", "items": {"type": "string"}},
+        "actions": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"op": {"type": "string", "enum": OPS}, "task": {"type": "string"},
+                           "value": {"type": "string"}},
+            "required": ["op", "task", "value"],
+        }},
     },
-    "required": ["answer", "read_agents"],
+    "required": ["answer", "read_agents", "actions"],
 }
 
 
@@ -62,7 +89,8 @@ def load(mission: str | None = None) -> list[dict]:
 def _append(mission: str, entry: dict) -> None:
     with file_lock(missions.mission_dir(mission) / "chat.lock"):
         log = load(mission)
-        log.append({"at": time.time(), **entry})
+        entry.setdefault("at", time.time())
+        log.append(entry)
         write_json(_path(mission), log)
 
 
@@ -163,8 +191,104 @@ def answer(mission: str, progress=lambda msg: None) -> dict:
             out = analyze.claude_json(SYSTEM, prompt, SCHEMA, cfg["chat_model"], f"[{name}] chat: reading {', '.join(want)}")
             cost += analyze.last_call_cost
         entry = {"role": "assistant", "text": out.get("answer", "").strip() or "(no answer)", "read": want,
-                 "cost": round(cost, 4)}
+                 "cost": round(cost, 4), "call": analyze.last_call_id}
+        changes, skipped, trash = apply_actions(mission, out.get("actions") or [])
+        if changes:
+            entry["changes"] = changes
+            activity.record("call_changes", id=analyze.last_call_id, changes=changes)
+        if skipped:
+            entry["skipped"] = skipped
+        if trash:
+            entry.update(trash=trash, trash_state="asking")
     except Exception as e:
         entry = {"role": "error", "text": str(e)}
     _append(mission, entry)
     return entry
+
+
+def apply_actions(mission: str, actions: list[dict]) -> tuple[list[str], list[str], list[str]]:
+    """Apply the model's board changes. Returns (what changed, what was skipped and why,
+    task ids to trash once the human confirms)."""
+    from .worker import parse_priority, set_task_status, update_task  # Avoid an import cycle.
+    from .analyze import STATUS
+    changes, skipped, trash = [], [], []
+    d = missions.mission_dir(mission)
+    for a in actions:
+        op, tid, value = a.get("op"), (a.get("task") or "").strip().upper(), (a.get("value") or "").strip()
+        by_id = {t["id"]: t for t in read_json(d / "graph.json", {}).get("tasks", [])}
+        task = by_id.get(tid)
+        if not task:
+            skipped.append(f"{op} {tid}: no such task on this board")
+            continue
+        if op == "tag":
+            tag = tags.add(tid, value, mission)
+            (changes.append(f"tagged {tid} `{tag}`") if tag
+             else skipped.append(f"tag {tid} `{value}`: a tag is one word (letters, digits, - . _)"))
+        elif op == "untag":
+            cur = next((t for t in tags.for_task(tid, mission) if t.lower() == value.lstrip("#").lower()), None)
+            if cur:
+                tags.remove(tid, cur, mission)
+                changes.append(f"removed tag `{cur}` from {tid}")
+            else:
+                skipped.append(f"untag {tid} `{value}`: it doesn't have that tag")
+        elif op == "status":
+            if value not in STATUS:
+                skipped.append(f"status {tid} `{value}`: not a status")
+            elif task["status"] == value:
+                skipped.append(f"{tid} is already {value}")
+            else:
+                set_task_status(tid, value, mission, None)
+                changes.append(f"{tid} {task['status']} → {value}")
+        elif op == "priority":
+            if value.lower() in ("", "none", "clear"):
+                update_task(mission, tid, {}, ["priority"], None)
+                changes.append(f"cleared {tid}'s priority")
+            elif (p := parse_priority(value)) is not None:
+                update_task(mission, tid, {"priority": p}, [], None)
+                changes.append(f"{tid} priority P{p}")
+            else:
+                skipped.append(f"priority {tid} `{value}`: use 0, 1, 2...")
+        elif op == "note":
+            if value:
+                notes.add(tid, value, mission)
+                changes.append(f"note on {tid}: {value}")
+            else:
+                skipped.append(f"note on {tid}: empty")
+        elif op in ("add_depends", "remove_depends"):
+            ids = [x.strip().upper() for x in value.replace(" ", ",").split(",") if x.strip()]
+            bad = [x for x in ids if x not in by_id or x == tid]
+            ids = [x for x in ids if x not in bad]
+            deps = list(task.get("depends_on", []))
+            new = (list(dict.fromkeys(deps + ids)) if op == "add_depends" else [x for x in deps if x not in ids])
+            if bad:
+                skipped.append(f"{op} {tid}: {', '.join(bad)} not on this board")
+            if new != deps:
+                update_task(mission, tid, {"depends_on": new}, [], None)
+                verb = "now depends on" if op == "add_depends" else "no longer depends on"
+                changes.append(f"{tid} {verb} {', '.join(ids)}")
+            elif ids:
+                skipped.append(f"{op} {tid} {', '.join(ids)}: no change")
+        elif op == "trash":
+            if tid not in trash:
+                trash.append(tid)
+        else:
+            skipped.append(f"{op} {tid}: unknown change")
+    return changes, skipped, trash
+
+
+def resolve_trash(mission: str, at: float, ok: bool) -> list[str]:
+    """The human answered the trash confirm for the chat entry at `at`. Returns what was trashed."""
+    from .worker import trash_task
+    with file_lock(missions.mission_dir(mission) / "chat.lock"):
+        log = load(mission)
+        entry = next((e for e in log if e.get("at") == at and e.get("trash_state") == "asking"), None)
+        if not entry:
+            return []
+        done = [tid for tid in entry["trash"] if ok and trash_task(tid, mission)]
+        entry["trash_state"] = "done" if ok else "declined"
+        if done:
+            entry.setdefault("changes", []).extend(f"trashed {tid}" for tid in done)
+        write_json(_path(mission), log)
+    if done and entry.get("call"):
+        activity.record("call_changes", id=entry["call"], changes=[f"trashed {tid}" for tid in done])
+    return done

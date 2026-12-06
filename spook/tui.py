@@ -583,6 +583,40 @@ class TagFilter(ModalScreen[tuple | None]):
         self.dismiss(None)
 
 
+class SearchBox(ModalScreen[str | None]):
+    """/: filter the task tree as you type. Enter keeps the filter, esc clears it."""
+
+    BINDINGS = [Binding("escape", "clear", "Clear")]
+    DEFAULT_CSS = """
+    SearchBox { align: center top; background: $background 0%; }
+    #search_box { width: 70; max-width: 96%; height: auto; margin-top: 4; border: round $accent;
+                  padding: 0 1; background: $panel; }
+    #search_hint { color: $text-muted; }
+    """
+
+    def __init__(self, current: str, on_change) -> None:
+        super().__init__()
+        self.current, self.on_change = current, on_change
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="search_box"):
+            yield Input(value=self.current, placeholder="Search tasks: id, title, detail, owner, concern, tag",
+                        id="search_in")
+            yield Static("enter: keep filter · esc: clear", id="search_hint")
+
+    def on_mount(self) -> None:
+        self.query_one(Input).focus()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        self.on_change(event.value)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.dismiss(event.value.strip())
+
+    def action_clear(self) -> None:
+        self.dismiss("")
+
+
 class Confirm(ModalScreen[bool]):
     BINDINGS = [Binding("escape", "no", "Cancel")]
     DEFAULT_CSS = """
@@ -724,9 +758,11 @@ class Board(Copying, App):
         Binding("p", "priority", "Priority"),
         Binding("number_sign", "tags", "Tags"),
         Binding("f", "tag_filter", "Filter"),
+        Binding("slash", "search", "Search"),
         Binding("s", "cycle_sort", "Sort"),
         Binding("x", "hide_task", "Hide"),
         Binding("d", "toggle_hidden", "Show hidden"),
+        Binding("o", "toggle_open_only", "Open only"),
         Binding("t", "trash_task", "Trash"),
         Binding("u", "restore_task", "Restore"),
         Binding("X", "delete_forever", "Delete forever"),
@@ -747,7 +783,7 @@ class Board(Copying, App):
             ("y", "Copy", "Copy the detail for what's selected (as markdown) to the clipboard. Or drag over text in "
              "the detail or the pop-out: it's copied when you let go (ctrl+c copies it too)."),
             ("", "Confirms", "Keys that change something (c t u x X r g a q, Mission delete) ask first; n # p open an editor with Save and Cancel. Cancel "
-             "has focus, so Enter alone does nothing; esc cancels. View keys (s d v z y ? arrows, shift+arrows) don't ask."),
+             "has focus, so Enter alone does nothing; esc cancels. View keys (s d o v z y ? arrows, shift+arrows) don't ask."),
             ("r", "Re-analyze", "Re-read every agent on a Mission and rebuild the task graphs now (asks first: it costs model calls)."),
             ("m", "Missions", "Go to the Missions tab."),
             ("w", "Agents on Mission", "Choose which agents are on this Mission. An agent can be on "
@@ -793,6 +829,11 @@ class Board(Copying, App):
              "The status line shows the filter; f again to change or clear it."),
             ("x", "Hide", "Hide a completed task from the board (display only)."),
             ("d", "Show hidden", "Show or hide the tasks you hid."),
+            ("/", "Search", "Filter the tasks as you type, keeping the tree: every word must appear in the task's "
+             "id, title, detail, owners, concern, tags or status. Enter keeps the filter (the status line shows "
+             "it); esc clears it. Combines with f, o and d."),
+            ("o", "Open only", "Hide every done and dropped task; press again to show them. The status "
+             "line says \"open only\" while they're hidden. Remembered across restarts."),
             ("t", "Trash", "Move any task to the Trash tab. The model is told not to recreate it."),
         ]),
         ("Messages", [
@@ -810,7 +851,9 @@ class Board(Copying, App):
         ]),
         ("Chat", [
             ("type, enter", "Ask", "Ask about this Mission's board (tasks, alerts, agents' summaries, your notes). "
-             "Ask it to check an agent's conversation for detail. It can't change anything."),
+             "Ask it to check an agent's conversation for detail. Ask it to change the board too: tags, "
+             "statuses, priorities, notes and dependencies change right away and stick like your own edits; "
+             "trash asks you first. It can't message or type to agents."),
             ("ctrl+l", "Clear", "Clear this Mission's chat (asks first)."),
         ]),
         ("Activity", [
@@ -826,6 +869,7 @@ class Board(Copying, App):
         super().__init__()
         self.show_hidden = False
         self.tag_filter: str | None = None  # a tag, "" for untagged, or None for all
+        self.search = ""  # / : words every shown task must contain
         self.graph: dict = {}
         self.records: dict[str, dict] = {}  # alias -> agent record
         self._sig = None
@@ -834,6 +878,7 @@ class Board(Copying, App):
         self._rebuilding = False
         self._concern_names: dict[str, str] = {}
         self.sort_mode = read_json(state_dir() / "board_prefs.json", {}).get("sort", "concern")
+        self.open_only = read_json(state_dir() / "board_prefs.json", {}).get("open_only", False)
         if self.sort_mode not in SORT_MODES:
             self.sort_mode = "concern"
 
@@ -1023,6 +1068,7 @@ class Board(Copying, App):
             self._selected_key = None
             self.show_hidden = False
             self.tag_filter = None  # Tags are per Mission.
+            self.search = ""
             self._render_chat()
         md = missions.mission_dir(mid)
         # Agent files change constantly during analysis; only redraw the tree when the graph does.
@@ -1086,6 +1132,10 @@ class Board(Copying, App):
             left.append(f" · {n_bad} agent{'s' * (n_bad > 1)} without a summary", style="bold red")
         if self.sort_mode != "concern":
             left.append(f" · by {self.sort_mode}")
+        if self.open_only:
+            left.append(" · open only", style="bold cyan")
+        if self.search.strip():
+            left.append(f" · matching \"{self.search.strip()}\"", style="bold yellow")
         if self.tag_filter is not None:
             left.append(f" · only {'#' + self.tag_filter if self.tag_filter else 'untagged'}", style="bold orchid")
         if not missions.members():
@@ -1155,6 +1205,8 @@ class Board(Copying, App):
             lines += ["", f"**Cost at API rates**: ${c['cost']:.4f}"]
         if c.get("error"):
             lines += ["", "### Error", "```", c["error"], "```"]
+        if c.get("changes"):
+            lines += ["", "### Board changes", *[f"- {x}" for x in c["changes"]]]
         if c["state"] == "lost":
             lines += ["", "_The worker stopped before this call finished (process gone)._"]
         md.update("\n".join(lines))
@@ -1214,12 +1266,17 @@ class Board(Copying, App):
             t for t in g.get("tasks", [])
             if self.show_hidden or t["id"] not in self.hidden or t["status"] not in ("done", "dropped")
         ]
+        if self.open_only:
+            tasks = [t for t in tasks if t["status"] not in ("done", "dropped")]
+        if self.search.strip():
+            tasks = self._search(tasks)
         by_id = {t["id"]: t for t in g.get("tasks", [])}
         alerts = list(enumerate(g.get("alerts", [])))
         if self.tag_filter is not None:
             tt = getattr(self, "task_tags", {})
             tasks = [t for t in tasks if (self.tag_filter in tt.get(t["id"], []) if self.tag_filter
                                           else not tt.get(t["id"]))]
+        if self.tag_filter is not None or self.search.strip():
             shown = {t["id"] for t in tasks}
             alerts = [(i, a) for i, a in alerts if shown & set(a.get("task_ids", []))]
 
@@ -1264,9 +1321,13 @@ class Board(Copying, App):
         if not tasks and self.tag_filter is not None:
             tree.root.add_leaf(Text(f"No tasks {'tagged #' + self.tag_filter if self.tag_filter else 'untagged'}. "
                                     "Press f to change the filter.", style="italic"))
+        elif not tasks and self.search.strip():
+            tree.root.add_leaf(Text(f"No tasks match \"{self.search.strip()}\". / to change it, esc there to clear.",
+                                    style="italic"))
         elif not tasks and not alerts and not departed:
             tree.root.add_leaf(Text("Nothing yet. Add agents with w; analysis runs when they finish a turn.", style="italic"))
-        self._apply_open_state(tree.root)
+        if not self.search.strip():  # While searching, every group with a match stays open.
+            self._apply_open_state(tree.root)
         self.call_after_refresh(self._finish_rebuild, keep, view)
 
     # The branches the user opened or closed, per Mission, kept across rebuilds and restarts.
@@ -1851,14 +1912,21 @@ class Board(Copying, App):
             else:
                 meta = [when] + ([f"read {', '.join(e['read'])}'s conversation"] if e.get("read") else []) + \
                        ([f"${e['cost']:.2f}"] if e.get("cost") else [])
-                out += [f"**spook** · {' · '.join(meta)}", "", e["text"], "", "---", ""]
+                out += [f"**spook** · {' · '.join(meta)}", "", e["text"], ""]
+                out += [f"- ✓ {c}" for c in e.get("changes", [])]
+                out += [f"- _skipped: {c}_" for c in e.get("skipped", [])]
+                if e.get("trash") and e.get("trash_state") != "done":
+                    state = {"declined": "not trashed (cancelled)"}.get(e.get("trash_state"), "waiting for your confirm")
+                    out += [f"- _trash {', '.join(e['trash'])}: {state}_"]
+                out += ["", "---", ""]
         busy = getattr(self, "_chat_busy", None)
         if busy:
             out += [f"_{busy}…_"]
         if not log and not busy:
             out = ["_Ask anything about this Mission's board: what's left, what's blocked, what's deployed "
                    "where, what an agent is waiting on. Answers come from the board and the agents' summaries; "
-                   "ask it to check an agent's conversation for detail. It can't change anything._"]
+                   "ask it to check an agent's conversation for detail. It can also change the board when you ask: "
+                   "tags, statuses, priorities, notes, dependencies, and trash (after you confirm)._"]
         self.query_one("#chat_md", Markdown).update("\n".join(out))
         self.query_one("#chat_log", VerticalScroll).scroll_end(animate=False)
 
@@ -1883,11 +1951,31 @@ class Board(Copying, App):
         def progress(msg: str) -> None:
             self._chat_busy = msg
             self.call_from_thread(self._render_chat)
+        entry = {}
         try:
-            chat.answer(mid, progress)
+            entry = chat.answer(mid, progress)
         finally:
             self._chat_busy = None
             self.call_from_thread(self._render_chat)
+        if entry.get("changes"):
+            self.call_from_thread(self.poll)
+        if entry.get("trash_state") == "asking":
+            self.call_from_thread(self._chat_confirm_trash, mid, entry)
+
+    def _chat_confirm_trash(self, mid: str, entry: dict) -> None:
+        titles = {t["id"]: t["title"] for t in self.graph.get("tasks", [])}
+        listing = "\n".join(f"  {tid}  {titles.get(tid, '')}"[:90] for tid in entry["trash"])
+        n = len(entry["trash"])
+
+        def done(ok: bool) -> None:
+            trashed = chat.resolve_trash(mid, entry["at"], bool(ok))
+            if trashed:
+                self.notify(f"Trashed {', '.join(trashed)}")
+            self._render_chat()
+            self.poll()
+        self.push_screen(Confirm(f"Chat wants to move {'this task' if n == 1 else f'these {n} tasks'} to the "
+                                 f"Trash:\n\n{listing}\n\nYou can restore {'it' if n == 1 else 'them'} from the Trash tab.",
+                                 "Trash", "error"), done)
 
     def action_chat_clear(self) -> None:
         if self.query_one(TabbedContent).active != "tab_chat" or getattr(self, "_chat_busy", None):
@@ -2271,6 +2359,16 @@ class Board(Copying, App):
             self._confirm(f"Hide {task['id']}?\n\n{task['title']}\n\nDisplay only: it stays in the graph. "
                           "d shows hidden tasks; x on it again unhides it.", "Hide", go)
 
+    def action_toggle_open_only(self) -> None:
+        if self.query_one(TabbedContent).active != "tab_tasks":
+            return
+        self.open_only = not self.open_only
+        p = state_dir() / "board_prefs.json"
+        write_json(p, {**read_json(p, {}), "open_only": self.open_only})
+        self.notify("Done and dropped tasks hidden (o shows them)" if self.open_only else "Showing done and dropped tasks")
+        self.poll()  # The status line.
+        self._render_tree()
+
     def action_toggle_hidden(self) -> None:
         self.show_hidden = not self.show_hidden
         self._render_tree()
@@ -2378,6 +2476,35 @@ class Board(Copying, App):
             self.poll()
 
         self.push_screen(PriorityEditor(task), done)
+
+    def _search(self, tasks: list[dict]) -> list[dict]:
+        """Tasks containing every word of the search, case-insensitively."""
+        words = self.search.lower().split()
+        concerns = {c["id"]: c.get("name", "") for c in self.graph.get("concerns", [])}
+        tt = getattr(self, "task_tags", {})
+
+        def text(t: dict) -> str:
+            return " ".join([t["id"], t.get("title", ""), t.get("detail", ""), " ".join(t.get("owners", [])),
+                             " ".join(t.get("projects", [])), concerns.get(t.get("concern_id"), ""),
+                             " ".join("#" + x for x in tt.get(t["id"], [])), t.get("status", "")]).lower()
+        return [t for t in tasks if all(w in text(t) for w in words)]
+
+    def action_search(self) -> None:
+        if self.query_one(TabbedContent).active != "tab_tasks":
+            return
+        before = self.search
+
+        def live(q: str) -> None:
+            self.search = q
+            self._render_tree()
+            self.poll()  # The status line.
+
+        def done(q) -> None:
+            self.search = q if q is not None else before
+            self._render_tree()
+            self.poll()
+            self.query_one(Tree).focus()
+        self.push_screen(SearchBox(self.search, live), done)
 
     def action_tag_filter(self) -> None:
         if self.query_one(TabbedContent).active != "tab_tasks":

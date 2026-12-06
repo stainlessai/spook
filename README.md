@@ -96,6 +96,93 @@ description = "spook board"
 herdr server reload-config
 ```
 
+### Set up your agents
+
+Spook builds the board by reading **Claude Code** conversations. Any agent
+that can run shell commands can also *use* the board: add and finish tasks,
+update them, and leave messages with the `spook` command (see "Adding tasks
+from an agent"). Set up each kind of agent you run.
+
+First, install the command once, for every agent:
+
+```sh
+bin/spook install-cli
+```
+
+This writes a small `spook` command to `~/.local/bin`, so agents can run it
+from any directory.
+
+Agents learn the rest from `spook guide`, an introduction written for them:
+what spook is, the ids, which Missions the calling agent is on, and how to add,
+update and finish tasks and leave messages. An agent told to "add spook tasks
+for every step" reads it and gets on with it, instead of asking what spook is.
+Task briefs (from `a` and `g`) mention it too. So each agent's rules file only
+needs a one-line pointer to the guide, and the guide stays current as spook
+changes.
+
+#### Claude Code
+
+`install-cli` offers to add the pointer to `~/.claude/CLAUDE.md`
+(`--claude-md` adds it without asking, `--no-claude-md` skips it):
+
+```markdown
+- spook: the human may track this work on a spook task board. If they mention spook, a Mission, or ids like T12/A3/M1, run `spook guide` before anything else.
+```
+
+The pointer only makes agents use spook when you bring it up. To have them
+add and close tasks on their own, also put something like this in a
+`CLAUDE.md` they read:
+
+```markdown
+## Task board
+This work is tracked on a spook board. When something needs doing that isn't
+part of your current task (often in another project), add it with
+`spook task add "TITLE" [--depends T3,T4] [--concern NAME] [--detail TEXT]`
+instead of only mentioning it. When you finish a task on the board, run
+`spook task done ID`; when a task's status, dependencies or owners change,
+update it with `spook task update ID --status blocked --add-depends T5 ...`.
+`spook task list` shows the current tasks. Other agents aren't told about
+any of this; if one needs to know something, leave it a message with
+`spook tell A4 "..." [--task T7]` (`spook agents` lists them). The human
+delivers it, so don't wait for a reply in the same turn.
+```
+
+#### Antigravity CLI (`agy`)
+
+Spook doesn't read Antigravity conversations, so `agy` agents aren't
+summarized and can't be added to a Mission with `w`. They can still use the
+board with the `spook` command.
+
+1. Add the same pointer line to Antigravity's global rules file,
+   `~/.gemini/GEMINI.md` (or a project's `GEMINI.md` or `AGENTS.md`).
+2. Let its sandbox reach spook. `agy` runs shell commands in a sandbox that
+   only allows its own project folder, so `spook` fails there with
+   "Operation not permitted". Add three folders to its workspace:
+
+   | Folder | What spook needs it for |
+   |---|---|
+   | your spook checkout (where `bin/spook` is) | the program |
+   | `~/.local/state/herdr/plugins/spook` | the board: tasks, notes, messages (see "State") |
+   | `~/.local/state/spook` | a one-line file saying where the board folder is |
+
+   Start `agy` with `--add-dir` for each, e.g. as an alias in your shell profile:
+
+   ```sh
+   alias agy='agy --add-dir "$HOME/path/to/spook" --add-dir "$HOME/.local/state/herdr/plugins/spook" --add-dir "$HOME/.local/state/spook"'
+   ```
+
+   Approving a sandbox bypass for one command also works, but then every
+   spook command asks again.
+
+#### Other agents
+
+Same idea as Antigravity: spook doesn't read their conversations, but they
+can use the `spook` command.
+
+- Put the pointer line in the rules file the agent reads, e.g. `AGENTS.md`
+  (Codex reads `~/.codex/AGENTS.md`).
+- If it runs commands in a sandbox, allow the three folders above.
+
 ## Use
 
 1. Press your key (or run `herdr plugin action invoke spook.open`). The board
@@ -110,7 +197,7 @@ herdr server reload-config
 Keys that change something ask first: `c`, `t`, `u`, `x`, `X`, `r`, `g`, `a`,
 `q`/`esc` and Mission delete. Cancel has focus, so a stray Enter does
 nothing, and `esc` cancels. `n`, `#` and `p` open an editor with Save and
-Cancel instead. Keys that only change the view (`s`, `d`, `v`, `z`, `y`, `?`, `shift+↑`/`shift+↓`,
+Cancel instead. Keys that only change the view (`s`, `d`, `o`, `v`, `z`, `y`, `?`, `shift+↑`/`shift+↓`,
 arrows, tabs) don't ask.
 
 | Key | Action |
@@ -137,6 +224,8 @@ arrows, tabs) don't ask.
 | `f` | Show only the tasks with one of your tags, or untagged ones (`f` again to change or clear) |
 | `x` | Hide the selected completed task (on a hidden one: unhide it) |
 | `d` | Show or hide hidden tasks |
+| `/` | Search: filter tasks as you type, keeping the tree (enter keeps it, esc clears) |
+| `o` | Open only: hide or show every done and dropped task (remembered) |
 | `t` | Move the selected task to the Trash tab (on the Messages tab: discard the message) |
 | `u` | Trash tab: restore the selected task to the board. On a dismissed alert: restore it |
 | `X` | Trash tab: delete the selected task permanently (asks first) |
@@ -340,39 +429,8 @@ spook task list                         # ids, statuses, priorities, owners, dep
   (`--release priority` clears the priority).
   Unknown task or agent ids are ignored, with a warning.
 
-`spook install-cli` writes a small `spook` command to `~/.local/bin` so agents
-can run it from any directory. It then offers to add one line to
-`~/.claude/CLAUDE.md` (`--claude-md` adds it without asking, `--no-claude-md`
-skips it):
-
-```markdown
-- spook: the human may track this work on a spook task board. If they mention spook, a Mission, or ids like T12/A3/M1, run `spook guide` before anything else.
-```
-
-`spook guide` prints an introduction written for agents: what spook is, the
-ids, which Missions the calling agent is on, and how to add, update and finish
-tasks and leave messages. An agent told to "add spook tasks for every step"
-reads it and gets on with it, instead of asking what spook is. Task briefs
-(from `a` and `g`) mention it too. Keeping the details in `spook guide` keeps
-your `CLAUDE.md` short, and the guide stays current as spook changes.
-
-The pointer only makes agents use spook when you bring it up. To have them
-add and close tasks on their own, also put something like this in a
-`CLAUDE.md` they read:
-
-```markdown
-## Task board
-This work is tracked on a spook board. When something needs doing that isn't
-part of your current task (often in another project), add it with
-`spook task add "TITLE" [--depends T3,T4] [--concern NAME] [--detail TEXT]`
-instead of only mentioning it. When you finish a task on the board, run
-`spook task done ID`; when a task's status, dependencies or owners change,
-update it with `spook task update ID --status blocked --add-depends T5 ...`.
-`spook task list` shows the current tasks. Other agents aren't told about
-any of this; if one needs to know something, leave it a message with
-`spook tell A4 "..." [--task T7]` (`spook agents` lists them). The human
-delivers it, so don't wait for a reply in the same turn.
-```
+To give your agents the `spook` command and tell them about it, see
+[Set up your agents](#set-up-your-agents).
 
 ### Messages between agents
 
@@ -407,8 +465,15 @@ on from me?". Type in the box at the bottom and press Enter.
   also decide to do this when the summaries don't cover the question. Spook
   then gives it a digest of up to 2 agents' conversations and asks again; the
   answer says whose it read.
-- It has no tools: it can't run anything or change the board. It may suggest
-  keys or commands for you to use.
+- It can change the board when you ask, e.g. "tag everything about the prod
+  deploy `release`", "mark T7 done", "T12 waits on T9", "make T4 P1":
+  - Tags, statuses, priorities, notes and dependencies change right away.
+    They stick through re-analysis like your own edits, and each change is
+    listed under the answer and in Activity.
+  - Trash asks you first (Cancel is the default).
+  - It only acts when asked, never as a side effect of a question.
+- It can't run anything, add tasks, or message or type to agents. It may
+  suggest keys or commands for you to use.
 - Each Mission keeps its own chat. `ctrl+l` clears it, after a confirm.
 - A question costs about $0.05–0.15 on a ~10-agent Mission, and more when
   it reads a conversation. Each call shows in Activity as `[Mission] chat`.
@@ -543,6 +608,8 @@ place.
 - **"No summary" on an agent.** Spook couldn't get a usable summary of its
   latest work (see "How it works"). Press `r` to retry now. The agent's detail
   shows why, and Activity shows the rejected calls.
+- **"Operation not permitted" when an agent runs `spook`.** The agent runs
+  commands in a sandbox. See "Antigravity CLI" under "Set up your agents".
 - **An agent is missing from the picker.** Only Claude Code panes that herdr
   reports with a session id can be added. See `herdr agent list`.
 
@@ -560,7 +627,7 @@ spook/
   activity.py       background call log
   launch.py         start an agent for a task; briefs; deliver notes on g
   notes.py          task notes and their delivery to agents
-  chat.py           the Chat tab: questions about the board, reading agents on request
+  chat.py           the Chat tab: questions about the board, reading agents on request, board changes
   herdr.py          herdr CLI/socket helpers, docking
   tui.py            the Textual board
 ```

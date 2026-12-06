@@ -28,11 +28,11 @@ def for_task(task_id: str, mission: str | None = None) -> list[dict]:
     return load(mission).get(task_id, [])
 
 
-def add(task_id: str, text: str) -> None:
-    with file_lock(missions.mission_dir() / "notes.lock"):
-        notes = load()
+def add(task_id: str, text: str, mission: str | None = None) -> None:
+    with file_lock(missions.mission_dir(mission) / "notes.lock"):
+        notes = load(mission)
         notes.setdefault(task_id, []).append({"id": uuid.uuid4().hex[:8], "text": text.strip(), "at": time.time()})
-        write_json(_path(), notes)
+        write_json(_path(mission), notes)
 
 
 def delete(task_id: str, note_id: str) -> None:

@@ -48,23 +48,23 @@ def canonical(tag: str) -> str | None:
     return next((t for t in all_tags() if t.lower() == tag.lower()), tag)
 
 
-def add(task_id: str, tag: str) -> str | None:
+def add(task_id: str, tag: str, mission: str | None = None) -> str | None:
     tag = canonical(tag)
     if not tag:
         return None
-    with file_lock(missions.mission_dir() / "tags.lock"):
-        tags = load()
+    with file_lock(missions.mission_dir(mission) / "tags.lock"):
+        tags = load(mission)
         cur = tags.setdefault(task_id, [])
         if tag.lower() not in {t.lower() for t in cur}:
             cur.append(tag)
-        write_json(_path(), tags)
+        write_json(_path(mission), tags)
     return tag
 
 
-def remove(task_id: str, tag: str) -> None:
-    with file_lock(missions.mission_dir() / "tags.lock"):
-        tags = load()
+def remove(task_id: str, tag: str, mission: str | None = None) -> None:
+    with file_lock(missions.mission_dir(mission) / "tags.lock"):
+        tags = load(mission)
         tags[task_id] = [t for t in tags.get(task_id, []) if t != tag]
         if not tags[task_id]:
             tags.pop(task_id)
-        write_json(_path(), tags)
+        write_json(_path(mission), tags)
