@@ -1,4 +1,8 @@
-# spook
+<p align="center">
+  <img src="assets/spook-ghost.svg" alt="spook" width="128" height="128">
+</p>
+
+<h1 align="center">spook</h1>
 
 A [herdr](https://herdr.dev) plugin for people running many coding agents at
 once on work that cuts across projects.
@@ -618,6 +622,7 @@ place.
 ```
 herdr-plugin.toml   manifest: startup sync, event hook, actions, board pane
 bin/spook           launcher (uv run python -m spook)
+assets/             the spook ghost logo (SVG)
 spook/
   __main__.py       CLI: hook, sync, track, untrack, mission, open, board, status
   missions.py       Missions: registry, membership, session following, migration
