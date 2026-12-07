@@ -155,6 +155,9 @@ class AgentPicker(ModalScreen[None]):
                 yield Button("Cancel", id="cancel")
                 yield Button("Save", id="save", variant="primary")
 
+    def on_mount(self) -> None:
+        self.query_one(SelectionList).focus()  # So space toggles right away.
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "save":
             self.action_save()
@@ -1155,7 +1158,8 @@ class Board(Copying, App):
         if self.tag_filter is not None:
             left.append(f" · only {'#' + self.tag_filter if self.tag_filter else 'untagged'}", style="bold orchid")
         if not missions.members():
-            left = Text.assemble((name, "bold"), " · no agents yet: press w to add some")
+            left = Text.assemble((f"[{sess}] " if sess != "default" else "", "bold magenta"),
+                                 (name, "bold"), " · no agents yet: press w to add some")
         running = [c for c in self.calls if c["state"] == "running"]
         queued = read_json(state_dir() / "queue.json", [])
         if running:
