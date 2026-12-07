@@ -21,7 +21,7 @@ import json
 import time
 from pathlib import Path
 
-from . import activity, analyze, missions, notes, tags
+from . import activity, analyze, llm, missions, notes, tags
 from .paths import file_lock, load_config, read_json, write_json, state_dir
 from .transcript import digest_lines, find_transcript, fit_budget, read_new_lines
 
@@ -177,18 +177,18 @@ def answer(mission: str, progress=lambda msg: None) -> dict:
     history = _history(log[:-1])
     try:
         base = "\n\n".join([board_context(mission), "# Chat so far", history, "# Question", question])
-        out = analyze.claude_json(SYSTEM, base, SCHEMA, cfg["chat_model"], f"[{name}] chat")
+        out = analyze.model_json("chat", SYSTEM, base, SCHEMA, f"[{name}] chat")
         cost = analyze.last_call_cost
         known = _agents(mission)
         want = [a.strip().upper() for a in out.get("read_agents", [])]
         want = [a for a in dict.fromkeys(want) if a in known][:MAX_READ]
         if want:
             progress(f"reading {', '.join(want)}'s conversation{'s' * (len(want) > 1)}")
-            convs = "\n\n".join(f"## {a}\n{agent_conversation(known[a], cfg['chat_transcript_chars'])}" for a in want)
+            convs = "\n\n".join(f"## {a}\n{agent_conversation(known[a], llm.input_budget('chat', cfg['chat_transcript_chars'], share=0.3))}" for a in want)
             prompt = "\n\n".join([base, "# Agent conversations you asked to read (digests: user asks, agent "
                                   "replies, commands run, files edited)", convs,
                                   "Now answer the question. Leave read_agents empty."])
-            out = analyze.claude_json(SYSTEM, prompt, SCHEMA, cfg["chat_model"], f"[{name}] chat: reading {', '.join(want)}")
+            out = analyze.model_json("chat", SYSTEM, prompt, SCHEMA, f"[{name}] chat: reading {', '.join(want)}")
             cost += analyze.last_call_cost
         entry = {"role": "assistant", "text": out.get("answer", "").strip() or "(no answer)", "read": want,
                  "cost": round(cost, 4), "call": analyze.last_call_id}

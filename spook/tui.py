@@ -1213,7 +1213,7 @@ class Board(Copying, App):
             return
         lines = [
             f"## {c.get('label')}",
-            f"**State**: {c['state']}  ·  **Model**: {c.get('model')}  ·  **pid**: {c.get('pid')}",
+            f"**State**: {c['state']}  ·  **Model**: {c.get('model')}",
             "",
             f"**Started**: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(c['ts']))}",
             "",
@@ -1221,6 +1221,8 @@ class Board(Copying, App):
         ]
         if c.get("duration_ms"):
             lines += ["", f"**Took**: {_dur(c['duration_ms'] / 1000)}"]
+        if c.get("tokens_in") or c.get("tokens_out"):
+            lines += ["", f"**Tokens**: {c.get('tokens_in') or 0:,} in, {c.get('tokens_out') or 0:,} out"]
         if c.get("cost"):
             lines += ["", f"**Cost at API rates**: ${c['cost']:.4f}"]
         if c.get("error"):

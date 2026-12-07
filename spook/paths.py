@@ -13,6 +13,7 @@ from pathlib import Path
 
 _POINTER = Path.home() / ".local" / "state" / "spook" / "state_dir.txt"
 _FALLBACK = Path.home() / ".local" / "state" / "spook"
+_CONFIG_POINTER = Path.home() / ".local" / "state" / "spook" / "config_dir.txt"
 
 
 def _base_dir() -> Path:
@@ -60,21 +61,33 @@ def state_dir() -> Path:
 
 
 def config_dir() -> Path:
+    """Where config.toml lives: HERDR_PLUGIN_CONFIG_DIR when herdr launched us (remembered, so a
+    `spook` run from a shell reads the same file); otherwise the last one herdr gave us, or
+    herdr's usual plugin config folder. One config for every session."""
     env = os.environ.get("HERDR_PLUGIN_CONFIG_DIR")
-    p = Path(env) if env else (Path(os.environ["SPOOK_STATE_DIR"]) if os.environ.get("SPOOK_STATE_DIR")
-                               else _base_dir())  # One config for every session.
+    if env:
+        p = Path(env)
+        _CONFIG_POINTER.parent.mkdir(parents=True, exist_ok=True)
+        if not _CONFIG_POINTER.exists() or _CONFIG_POINTER.read_text().strip() != str(p):
+            _CONFIG_POINTER.write_text(str(p))
+    elif os.environ.get("SPOOK_STATE_DIR"):
+        p = Path(os.environ["SPOOK_STATE_DIR"])
+    elif _CONFIG_POINTER.exists():
+        p = Path(_CONFIG_POINTER.read_text().strip())
+    else:
+        p = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "herdr" / "plugins" / "config" / "spook"
     p.mkdir(parents=True, exist_ok=True)
     return p
 
 
 DEFAULT_CONFIG = {
-    # Model for per-agent summaries (runs once per finished turn per tracked agent).
+    # Claude Code models for per-agent summaries, the task graph and the Chat tab. Older
+    # settings, still honoured: [models] agent/graph/chat = "provider:model" takes precedence
+    # and can use other providers (see llm.py).
     "agent_model": "sonnet",
-    # Model for the cross-agent task/dependency graph.
     "graph_model": "sonnet",
-    # Model for the Chat tab, and how much of an agent's conversation it gets when it
-    # asks to read one.
     "chat_model": "sonnet",
+    # How much of an agent's conversation the chat gets when it asks to read one.
     "chat_transcript_chars": 80_000,
     # Max characters of new conversation sent per analysis call.
     "digest_budget_chars": 120_000,
@@ -83,7 +96,7 @@ DEFAULT_CONFIG = {
     "max_backfill_chunks": 3,
     # Seconds to wait after an event so bursts of turn-ends are batched.
     "debounce_seconds": 3,
-    # Unset ANTHROPIC_API_KEY for claude -p so it uses your claude.ai login.
+    # claude provider: unset ANTHROPIC_API_KEY for claude -p so it uses your claude.ai login.
     "strip_api_key": True,
     "claude_timeout_seconds": 600,
 }

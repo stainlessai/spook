@@ -48,8 +48,9 @@ agent finishes a turn
          (Claude Code: ~/.claude/projects/<dir>/<session-id>.jsonl;
           Antigravity: ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl)
       2. digest them: user asks, agent replies, files edited, commands run
-      3. claude -p  → update that agent's summary
-      4. claude -p  → rebuild the task graph of each Mission the agent is on
+      3. model call → update that agent's summary
+      4. model call → rebuild the task graph of each Mission the agent is on
+         (by default headless Claude Code, `claude -p`; see "Models and providers")
   → the board picks up the change within a second
 ```
 
@@ -59,9 +60,10 @@ agent finishes a turn
   under 3% of the file's size.
 - On first contact with a long conversation, spook reads only its 3 most
   recent chunks, plus the conversation's first message for context.
-- Analysis runs through headless Claude Code (`claude -p`) with no tools and
-  no saved session. Each call can only read the text it's given and return
-  JSON.
+- By default, analysis runs through headless Claude Code (`claude -p`) with no
+  tools and no saved session. Each call can only read the text it's given and
+  return JSON. Other providers, local models included, get the same text and
+  return the same JSON (see "Models and providers").
 - A long read is done in parts, and spook saves its place after each one.
 - Now and then the model returns an empty summary (e.g. every field "x").
   Spook rejects it and tries once more. If that fails too, it keeps the
@@ -76,8 +78,9 @@ agent finishes a turn
 - herdr ≥ 0.9
 - [uv](https://docs.astral.sh/uv/) (installs Python 3.11+ and Textual on
   first run)
-- Claude Code (`claude`) logged in: spook's own analysis runs through it,
-  whichever agents you watch
+- Claude Code (`claude`) logged in: by default spook's own analysis runs
+  through it, whichever agents you watch. Or configure another provider, such
+  as a local model (see "Models and providers")
 - macOS or Linux
 
 ## Install
@@ -571,28 +574,86 @@ bin/spook track --workspace w3          # add that workspace's agents to the act
 bin/spook track --pane w3:p2 --mission M2
 bin/spook task add "Update the client" --depends T4 --mission M2
 bin/spook install-cli                   # `spook` in ~/.local/bin; herdr key and sidebar ghost; CLAUDE.md pointer
+bin/spook models                        # which model each role uses; `models test` checks them
 bin/spook guide                         # what agents read to learn spook
 ```
 
 ## Configuration
 
 Optional. Create `config.toml` in the plugin's config directory
-(`herdr plugin config-dir spook`):
+(`herdr plugin config-dir spook`, usually `~/.config/herdr/plugins/config/spook/`):
 
 ```toml
-agent_model = "sonnet"          # per-agent summaries
-graph_model = "sonnet"          # cross-agent task graph
 digest_budget_chars = 120000    # max new conversation per call (~30k tokens)
 max_backfill_chunks = 3         # chunks read on first contact with a long conversation
 debounce_seconds = 3            # batch turn-ends that arrive together
-chat_model = "sonnet"           # the Chat tab
 chat_transcript_chars = 80000   # how much of an agent's conversation the chat gets when it reads one
-strip_api_key = true            # unset ANTHROPIC_API_KEY so claude uses your claude.ai login
-claude_timeout_seconds = 600
+strip_api_key = true            # claude provider: unset ANTHROPIC_API_KEY so claude uses your claude.ai login
+claude_timeout_seconds = 600    # per call, for every provider (or timeout_seconds on a provider)
 ```
 
-Set `strip_api_key = false` if you want the analysis calls billed to the API
+Set `strip_api_key = false` if you want Claude Code's calls billed to the API
 key in your environment instead.
+
+### Models and providers
+
+spook makes three kinds of call, each sent to a model you choose:
+
+| Role | What it does |
+| --- | --- |
+| `agent` | Summarizes one agent's latest turn. The most frequent call, and the simplest |
+| `graph` | Rebuilds a Mission's task graph from every agent's summary. The hardest; use your strongest model |
+| `chat` | Answers questions in the Chat tab |
+
+By default all three use Sonnet through headless Claude Code (`claude -p`). To use
+something else, name providers and point roles at them as `provider:model`:
+
+```toml
+[providers.ollama]              # a local model server
+type = "ollama"
+num_ctx = 32768                 # the window to ask for (Ollama's own default is small)
+
+[providers.openai]
+type = "openai"
+api_key_env = "OPENAI_API_KEY"  # the variable holding the key, never the key itself
+
+[models]
+agent = "ollama:qwen2.5:32b"    # summaries stay on your machine
+graph = "claude:sonnet"         # `claude` is built in: headless Claude Code
+chat  = "openai:gpt-5.4-mini"
+# default = "..."               # for any role not listed
+```
+
+Provider types:
+
+| `type` | Talks to | Settings |
+| --- | --- | --- |
+| `claude-cli` | Claude Code (`claude -p`), with no tools. Built in as `claude` | `command` |
+| `anthropic` | the Claude API through the Anthropic SDK | `api_key_env` (else the SDK's own: `ANTHROPIC_API_KEY` or `ant auth login`), `base_url`, `max_tokens`, `effort` |
+| `openai` | any OpenAI-style chat API: OpenAI, LM Studio, llama.cpp, vLLM, OpenRouter, Groq, … | `base_url` (default OpenAI's), `api_key_env`, `headers`, `options` (sent with each request), `json_mode` |
+| `ollama` | Ollama's own API | `base_url` (default `http://localhost:11434`), `num_ctx`, `options`, `keep_alive` |
+
+Every provider also takes `context_chars` (the most input one call may send),
+`timeout_seconds`, and `input_price`/`output_price` in USD per million tokens
+so Activity can show costs (Claude Code reports its own; Claude API prices are
+built in; Ollama counts as free).
+
+- **Structured answers.** Each call asks for JSON that matches a schema, using the
+  provider's structured-output support where it has it. `openai` servers that
+  don't support schemas are asked for plain JSON instead (`json_mode` picks one:
+  `schema`, `object` or `prompt`). spook checks every answer against the schema,
+  and an answer that doesn't fit fails like any other call.
+- **Small windows.** For a model with a known window (Ollama's `num_ctx`, or
+  `context_chars`), spook reads conversations in smaller parts. A call that still
+  wouldn't fit, such as a big Mission's task graph on a small model, fails with a
+  message in Activity instead of being cut short. Ollama cuts input silently when
+  its window is full, so spook also checks the token counts it reports.
+- **Check your setup** with `spook models`, which shows the model each role uses,
+  and `spook models test`, which sends each one a tiny request.
+  `spook models test ollama:qwen2.5:14b` tries a model before you switch to it.
+
+Agents spook starts for you (`a`, `g`) are still Claude Code; choosing what it
+starts comes later.
 
 ## Cost and privacy
 
@@ -601,8 +662,10 @@ key in your environment instead.
   are one call each (two when it reads an agent's conversation). The Activity tab shows API-rate cost per call. With
   your claude.ai login, the calls count against your plan rather than being
   billed.
-- Conversations of agents on a Mission are sent to Claude, the same service
-  that produced them. Agents on no Mission are never read.
+- Conversations of agents on a Mission are sent to the providers you
+  configure: by default Claude, the same service that produced them. With a
+  local provider such as Ollama they never leave your machine. Agents on no
+  Mission are never read.
 
 ## State
 
@@ -679,7 +742,8 @@ spook/
   missions.py       Missions: registry, membership, session following, migration
   worker.py         queue, locking, per-agent updates, graph rebuild
   transcript.py     find transcripts (Claude Code, Antigravity), digest new lines
-  analyze.py        prompts, JSON schemas, claude -p calls
+  analyze.py        prompts and JSON schemas for summaries and graphs
+  llm.py            model providers: Claude Code, Claude API, OpenAI-style, Ollama
   activity.py       background call log
   launch.py         start an agent for a task; briefs; deliver notes on g
   notes.py          task notes and their delivery to agents

@@ -2,7 +2,7 @@
 
 Each line is one event:
   {"ev": "call_start", "id", "ts", "label", "model", "pid", "chars"}
-  {"ev": "call_end",   "id", "ts", "ok", "duration_ms", "cost", "error"}
+  {"ev": "call_end",   "id", "ts", "ok", "duration_ms", "cost", "tokens_in", "tokens_out", "error"}
   {"ev": "sync",       "ts", "trigger", "items"}
   {"ev": "call_reject", "id", "ts", "error"}: the call worked but its answer was unusable
 """
@@ -71,7 +71,8 @@ def load(limit: int = 300) -> tuple[list[dict], list[dict]]:
         elif e["ev"] == "call_end" and e["id"] in calls:
             c = calls[e["id"]]
             c.update(state="done" if e.get("ok") else "error", ended=e["ts"],
-                     duration_ms=e.get("duration_ms"), cost=e.get("cost"), error=e.get("error"))
+                     duration_ms=e.get("duration_ms"), cost=e.get("cost"), error=e.get("error"),
+                     tokens_in=e.get("tokens_in"), tokens_out=e.get("tokens_out"))
         elif e["ev"] == "call_changes" and e["id"] in calls:  # Board changes a chat answer made.
             calls[e["id"]].setdefault("changes", []).extend(e.get("changes", []))
         elif e["ev"] == "call_reject" and e["id"] in calls:

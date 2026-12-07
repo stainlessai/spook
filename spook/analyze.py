@@ -1,14 +1,13 @@
-"""LLM calls through headless Claude Code (`claude -p`) with structured output."""
+"""The analysis prompts and schemas, and the call that sends them to the configured model (llm.py)."""
 
 from __future__ import annotations
 
 import json
 import os
-import subprocess
 import time
 
-from . import activity
-from .paths import load_config, log, state_dir
+from . import activity, llm
+from .paths import load_config, log
 
 STATUS = ["open", "in_progress", "blocked", "done", "dropped"]
 
@@ -199,68 +198,37 @@ new has happened since (then write a new alert saying what changed). Never reuse
 Only claim what the records support."""
 
 
-def _env() -> dict:
-    env = dict(os.environ)
-    if load_config()["strip_api_key"]:
-        env.pop("ANTHROPIC_API_KEY", None)
-    # Don't let analysis calls look like children of whatever session launched us.
-    for k in list(env):
-        if k.startswith("CLAUDE_CODE_") and k not in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
-            env.pop(k)
-    return env
-
-
 last_call_id: str | None = None  # The latest call's activity id, to flag an unusable answer.
 last_call_cost: float = 0.0
 
 
-def claude_json(system: str, prompt: str, schema: dict, model: str, label: str) -> dict:
-    cfg = load_config()
-    cwd = state_dir() / "claude-cwd"
-    cwd.mkdir(exist_ok=True)
-    cmd = [
-        "claude", "-p",
-        "--model", model,
-        "--tools", "",
-        "--strict-mcp-config",
-        "--no-session-persistence",
-        "--output-format", "json",
-        "--system-prompt", system,
-        "--json-schema", json.dumps(schema),
-    ]
-    proc = subprocess.Popen(
-        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, cwd=cwd, env=_env(),
-    )
+def model_json(role: str, system: str, prompt: str, schema: dict, label: str) -> dict:
+    """Ask the model configured for role (agent, graph or chat; see llm.py) and return its JSON
+    answer. Every call is logged in Activity; failures raise RuntimeError with the reason."""
     global last_call_id, last_call_cost
-    call_id = last_call_id = activity.record("call_start", label=label, model=model, pid=proc.pid, chars=len(prompt))
+    cfg = load_config()
     t0 = time.time()
-
-    def fail(msg: str):
-        activity.record("call_end", id=call_id, ok=False, duration_ms=int((time.time() - t0) * 1000), error=msg)
-        raise RuntimeError(msg)
-
     try:
-        stdout, stderr = proc.communicate(prompt, timeout=cfg["claude_timeout_seconds"])
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-        fail(f"timed out after {cfg['claude_timeout_seconds']}s")
-    out = stdout.strip()
+        t = llm.target(role, cfg)
+    except llm.ConfigError as e:
+        last_call_id = activity.record("call_start", label=label, model=llm.spec(role, cfg), pid=os.getpid(),
+                                       chars=len(prompt))
+        activity.record("call_end", id=last_call_id, ok=False, duration_ms=0, error=f"config.toml: {e}")
+        raise RuntimeError(f"config.toml: {e}") from None
+    call_id = last_call_id = activity.record("call_start", label=label, model=t.label, pid=os.getpid(),
+                                             chars=len(prompt))
+    timeout = int(t.cfg.get("timeout_seconds", cfg["claude_timeout_seconds"]))
     try:
-        res = json.loads(out[out.find("{"):])
-    except json.JSONDecodeError:
-        fail(f"claude -p returned non-JSON (exit {proc.returncode}): {stderr[-500:]}")
-    if res.get("is_error") or res.get("structured_output") is None:
-        fail(f"claude -p failed: {res.get('result') or res.get('terminal_reason')}")
-    activity.record(
-        "call_end", id=call_id, ok=True,
-        duration_ms=res.get("duration_ms") or int((time.time() - t0) * 1000),
-        cost=res.get("total_cost_usd"),
-    )
-    last_call_cost = res.get("total_cost_usd") or 0.0
-    log(f"claude {model} [{label}]: {res.get('duration_ms')}ms ${res.get('total_cost_usd', 0):.4f}")
-    return res["structured_output"]
+        data, usage = llm.call(t, system, prompt, schema, timeout)
+    except llm.CallError as e:
+        activity.record("call_end", id=call_id, ok=False, duration_ms=int((time.time() - t0) * 1000), error=str(e))
+        raise RuntimeError(str(e)) from None
+    ms = usage.get("duration_ms") or int((time.time() - t0) * 1000)
+    activity.record("call_end", id=call_id, ok=True, duration_ms=ms, cost=usage.get("cost"),
+                    tokens_in=usage.get("tokens_in"), tokens_out=usage.get("tokens_out"))
+    last_call_cost = usage.get("cost") or 0.0
+    log(f"{t.label} [{label}]: {ms}ms ${last_call_cost:.4f}")
+    return data
 
 
 def update_agent_record(previous: dict | None, meta: dict, digest: str, first_ask: str | None, label: str) -> dict:
@@ -273,7 +241,7 @@ def update_agent_record(previous: dict | None, meta: dict, digest: str, first_as
     if first_ask:
         parts += ["# The conversation's first user message", first_ask]
     parts += ["# New conversation since the previous record", digest]
-    return claude_json(AGENT_SYSTEM, "\n\n".join(parts), AGENT_SCHEMA, load_config()["agent_model"], label)
+    return model_json("agent", AGENT_SYSTEM, "\n\n".join(parts), AGENT_SCHEMA, label)
 
 
 def update_graph(agent_records: list[dict], previous: dict | None, trashed: list[dict],
@@ -305,4 +273,4 @@ def update_graph(agent_records: list[dict], previous: dict | None, trashed: list
         "# Reserved task ids (in use elsewhere on this Mission; never output or reuse)",
         ", ".join(reserved_ids) if reserved_ids else "(none)",
     ])
-    return claude_json(GRAPH_SYSTEM, prompt, GRAPH_SCHEMA, load_config()["graph_model"], label)
+    return model_json("graph", GRAPH_SYSTEM, prompt, GRAPH_SCHEMA, label)

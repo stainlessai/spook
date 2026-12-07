@@ -13,7 +13,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from . import activity, herdr, missions, notes, tags
+from . import activity, herdr, llm, missions, notes, tags
 from . import analyze
 from .analyze import update_agent_record, update_graph
 from .paths import file_lock, load_config, log, read_json, state_dir, write_json
@@ -204,7 +204,7 @@ def update_agent(a: dict, ws_labels: dict[str, str], retry: bool = False) -> boo
         first = next((d for d, _ in digest if d.startswith("\n## USER")), None)
         rec["first_ask"] = first.split("\n", 2)[-1] if first else None
 
-    chunks = _chunks(digest, cfg["digest_budget_chars"], new_offset)
+    chunks = _chunks(digest, llm.input_budget("agent", cfg["digest_budget_chars"]), new_offset)
     if not rec.get("record") or _unusable(rec["record"]):
         rec.pop("record", None)
         skipped = max(0, len(chunks) - cfg["max_backfill_chunks"])

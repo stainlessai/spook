@@ -38,6 +38,11 @@
                        add the sidebar 👻 in herdr's config (validated by herdr, backed up),
                        and add a one-line pointer to `spook guide` to ~/.claude/CLAUDE.md
   open                 dock the board on the right of the current tab (or close it)
+  models               which model each kind of call uses (agent summaries, task graphs,
+                       chat), and the providers in config.toml
+  models test [ROLE | PROVIDER:MODEL ...]
+                       send each a tiny structured request and report whether it works
+                       (default: every model the roles use)
   board                run the board UI in this terminal
   detail               the board's detail, popped out (z on the board opens it)
   status               Missions, their agents and graph counts, worker state
@@ -51,7 +56,7 @@ import sys
 import time
 
 from . import herdr, herdr_config, messages, missions
-from .paths import log, read_json, session_name, state_dir
+from .paths import load_config, log, read_json, session_name, state_dir
 from .analyze import STATUS
 from .worker import (
     FINISHED, mark_gone, reassign_closed, add_task, enqueue, live_agents, mission_records, rebuild_graph, release_status, run_worker,
@@ -513,7 +518,65 @@ def cmd_status() -> None:
         open_ = len([t for t in g.get("tasks", []) if t["status"] not in ("done", "dropped")])
         print(f"{'*' if mid == act else ' '} {mid} {m['name']}: {len(missions.members(mid))} agents, "
               f"{len(g.get('tasks', []))} tasks ({open_} open), {len(g.get('alerts', []))} alerts")
+    try:
+        from . import llm
+        print("models: " + ", ".join(f"{r} {llm.target(r).label}" for r in llm.ROLES) + "  (spook models)")
+    except Exception as e:
+        print(f"models: config.toml error: {e}")
     print(f"worker: {read_json(state_dir() / 'status.json', {})}")
+
+
+def cmd_models(argv: list[str]) -> None:
+    from . import llm
+    from .paths import config_dir
+    path = config_dir() / "config.toml"
+    print(f"config: {path}" + ("" if path.exists() else "  (not created: the defaults below apply)"))
+    try:
+        cfg = load_config()
+        provs = llm.providers(cfg)
+    except Exception as e:  # A TOML syntax error or a bad provider type.
+        sys.exit(f"config.toml: {e}")
+    if argv[:1] == ["test"]:
+        wanted = argv[1:] or list(llm.ROLES)
+        seen = set()
+        bad = 0
+        for w in wanted:
+            try:
+                t = llm.target(w, cfg) if w in llm.ROLES else llm.target("test", cfg, override=w)
+            except llm.ConfigError as e:
+                print(f"✗ {e}")
+                bad += 1
+                continue
+            if t.label in seen:
+                continue
+            seen.add(t.label)
+            print(f"… {t.label} ({t.type})", end="", flush=True)
+            ok, report = llm.test(t, int(t.cfg.get("timeout_seconds", cfg["claude_timeout_seconds"])))
+            bad += not ok
+            print(f"\r{'✓' if ok else '✗'} {t.label} ({t.type}): {report}")
+        sys.exit(1 if bad else 0)
+    rows = []
+    for role, what in (("agent", "per-agent summaries"), ("graph", "Mission task graphs"), ("chat", "the Chat tab")):
+        try:
+            t = llm.target(role, cfg)
+            ctx = t.context_chars()
+            rows.append((role, t.label, t.type, f"{ctx:,} chars" if ctx else "-", what))
+        except llm.ConfigError as e:
+            rows.append((role, "ERROR", "", "", str(e)))
+    w = [max(len(r[i]) for r in rows + [("role", "model", "provider type", "input limit", "")]) for i in range(4)]
+    print()
+    print(f"{'role':<{w[0]}}  {'model':<{w[1]}}  {'provider type':<{w[2]}}  {'input limit':<{w[3]}}  used for")
+    for r in rows:
+        print(f"{r[0]:<{w[0]}}  {r[1]:<{w[1]}}  {r[2]:<{w[2]}}  {r[3]:<{w[3]}}  {r[4]}")
+    print("\nproviders:")
+    for name, p in provs.items():
+        where = p.get("base_url") or {"claude-cli": "the claude command (headless Claude Code)",
+                                       "anthropic": "the Claude API", "openai": "https://api.openai.com/v1",
+                                       "ollama": "http://localhost:11434"}[p["type"]]
+        extra = f", key from ${p['api_key_env']}" if p.get("api_key_env") else ""
+        print(f"  {name:<12} {p['type']:<11} {where}{extra}{'  (built in)' if name in llm.BUILTIN and name not in (cfg.get('providers') or {}) else ''}")
+    print("\nSet them in config.toml: [providers.NAME] (type, base_url, ...) and [models] agent/graph/chat = "
+          "\"provider:model\". `spook models test` checks they work.")
 
 
 def main(argv: list[str]) -> None:
@@ -548,6 +611,8 @@ def main(argv: list[str]) -> None:
         run_reader()
     elif cmd == "status":
         cmd_status()
+    elif cmd == "models":
+        cmd_models(argv[1:])
     else:
         print(__doc__)
         sys.exit(2)
