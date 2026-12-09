@@ -19,7 +19,7 @@ from textual.widgets import (
     TabbedContent, TabPane, TextArea, Tree,
 )
 
-from . import activity, chat, herdr, launch, messages, missions, notes, tags
+from . import activity, chat, herdr, launch, messages, missions, notes, questions, tags
 from .popout import Copying, DetailModal
 from .paths import session_name, read_json, state_dir, write_json
 from .worker import (
@@ -651,6 +651,54 @@ class Confirm(ModalScreen[bool]):
         self.dismiss(False)
 
 
+class AnswerEditor(ModalScreen[str | None]):
+    """n on a question: answer it on the board. Dismisses the answer text, or None on cancel."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    DEFAULT_CSS = """
+    AnswerEditor { align: center middle; }
+    #ans_box { width: 96%; max-width: 100; height: auto; border: round $accent; padding: 1 2; background: $panel; }
+    #ans_box Label { margin-top: 1; color: $text-muted; }
+    #ans_buttons { height: auto; margin-top: 1; align-horizontal: right; }
+    #ans_buttons Button { margin-left: 2; }
+    """
+
+    def __init__(self, q: dict, current: str = "") -> None:
+        super().__init__()
+        self.q, self.current = q, current
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="ans_box"):
+            yield Static(f"{self.q['id']} · asked by {', '.join(self.q.get('asked_by', [])) or 'an agent'}", classes="bold")
+            yield Static(self.q.get("text", ""))
+            yield Label("Your answer. It becomes a decision: the analysis applies it to the tasks it concerns, "
+                        "and g types it into the agent that asked (not sent).")
+            yield Input(value=self.current, placeholder="e.g. Use Postgres, not SQLite", id="ans_in")
+            with Horizontal(id="ans_buttons"):
+                yield Button("Cancel", id="cancel")
+                yield Button("Save", id="save", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#ans_in", Input).focus()
+
+    def _save(self) -> None:
+        text = self.query_one("#ans_in", Input).value.strip()
+        if text:
+            self.dismiss(text)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self._save()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "save":
+            self._save()
+        else:
+            self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class PriorityEditor(ModalScreen[dict | None]):
     """p: set or clear a task's priority. Dismisses {"value": int | None}, or None on cancel."""
 
@@ -822,6 +870,10 @@ class Board(Copying, App):
             ("c", "Done / reopen", "Mark the task done by hand, or reopen a done task. Again to undo. Your call wins over the model."),
             ("c / t on an alert", "Dismiss", "Set the alert aside. It moves to 'Dismissed' under Alerts, and the "
              "model is told not to raise it again unless something new happens. u on a dismissed one restores it."),
+            ("n on a question", "Answer", "Answer a question an agent asked you. It becomes a decision: the "
+             "analysis applies it, briefs include it, and g on the question types it into the agent (not sent)."),
+            ("c on a question", "Settle / reopen", "Settle a question without an answer (answered elsewhere, or "
+             "moot). On a decision you made here: reopen it."),
             ("p", "Priority", "Set the task's priority: 0 (P0, highest: drop everything, rarely used), then "
              "1, 2, ... Empty clears it. P0 shows in red and is counted on the status line. Agents can "
              "set it too (`spook task update T3 --priority 1`). The analysis sees it but never changes it."),
@@ -1100,7 +1152,7 @@ class Board(Copying, App):
                             md / "status_overrides.json", md / "task_notes.json", md / "hidden_tasks.json",
                             md / "added_tasks.json", md / "task_edits.json",
                             md / "task_tags.json", md / "messages.json", md / "takeovers.json",
-                            md / "dismissed_alerts.json", md / "concern_order.json"])
+                            md / "dismissed_alerts.json", md / "concern_order.json", md / "answers.json"])
         if sig != self._sig:
             self._sig = sig
             self.graph = read_json(md / "graph.json", {})
@@ -1110,6 +1162,7 @@ class Board(Copying, App):
             self.task_times = load_task_times()
             self.takeovers = load_takeovers()
             self.dismissed = load_dismissed()
+            self.answers = questions.load()
             self.task_tags = tags.load()
             self.all_msgs = messages.load()
             self.inbox = [m for m in self.all_msgs if not m.get("delivered_at")]
@@ -1146,6 +1199,10 @@ class Board(Copying, App):
         if n_p0:
             left.append(" · ")
             left.append(f" {n_p0} P0 ", style="bold white on red")
+        n_q = len(questions.open_questions({"questions": self._questions()}))
+        if n_q:
+            left.append(" · ")
+            left.append(f"{n_q} question{'s' * (n_q > 1)} for you", style="bold cyan")
         n_bad = len(getattr(self, "problems", {}))
         if n_bad:
             left.append(f" · {n_bad} agent{'s' * (n_bad > 1)} without a summary", style="bold red")
@@ -1313,6 +1370,8 @@ class Board(Copying, App):
                 dn = an.add(Text(f"Dismissed ({len(dismissed)})", style="grey50 italic"), data=("dismissed", None))
                 for aid, e in sorted(dismissed.items(), key=lambda kv: -kv[1]["at"]):
                     dn.add_leaf(Text(f"✕ {e['alert']['text']}", style="grey50"), data=("dalert", aid))
+
+        self._render_questions(tree, tasks)
 
         concerns = {c["id"]: c for c in g.get("concerns", [])}
         departed = [t for t in tasks if t.get("departed")]
@@ -1700,6 +1759,83 @@ class Board(Copying, App):
         if table.row_count:
             table.move_cursor(row=min(keep, table.row_count - 1))
 
+    def _render_questions(self, tree, shown_tasks: list[dict]) -> None:
+        """Questions agents asked you (blocking first), and your decisions, collapsed."""
+        qs = self._questions()
+        if self.tag_filter is not None or self.search.strip():
+            shown = {t["id"] for t in shown_tasks}
+            words = self.search.lower().split()
+            qs = [q for q in qs if shown & set(q.get("task_ids", []))
+                  or (words and all(w in (q.get("text", "") + " " + q.get("answer", "")).lower() for w in words))]
+        open_ = sorted(questions.open_questions({"questions": qs}),
+                       key=lambda q: (not q.get("blocking"), _task_num(q.get("id", "Q0"))))
+        decided = questions.decisions({"questions": qs})
+        if not open_ and not decided:
+            return
+        qn = tree.root.add(Text(f"Questions for you ({len(open_)})", style="bold cyan"), data=("questions", None),
+                           expand=True)
+        for q in open_:
+            who = ", ".join(q.get("asked_by", []))
+            qn.add_leaf(Text.assemble(("? ", "bold cyan" if q.get("blocking") else "cyan"), (f"{q['id']} ", "bold"),
+                                      q.get("text", ""), (f"  · {who}" if who else "", "grey50")),
+                        data=("question", q["id"]))
+        if decided:
+            dn = qn.add(Text(f"Decisions ({len(decided)})", style="grey50 italic"), data=("decisions", None))
+            for q in decided:
+                ans = "settled" if q.get("settled") and not q.get("answer") else q.get("answer", "")
+                dn.add_leaf(Text.assemble(("✓ ", "green"), (f"{q['id']} ", "grey50"), (q.get("text", ""), "grey62"),
+                                          (f"  → {ans}", "")), data=("decision", q["id"]))
+
+    def _questions(self) -> list[dict]:
+        """The graph's questions with board answers (and reopens) applied right away, so the
+        board doesn't wait for the rebuild they trigger."""
+        board = getattr(self, "answers", {})
+        out = []
+        for q in self.graph.get("questions", []):
+            a = board.get(q.get("id"))
+            if a:
+                q = {**q, "status": "answered", "answer": a.get("answer", ""), "answered_on": "board",
+                     "answered_at": a["at"], "settled": bool(a.get("settled"))}
+            elif q.get("answered_on") == "board":  # Reopened here; the rebuild will confirm it.
+                q = {**q, "status": "open", "answer": ""}
+            out.append(q)
+        return out
+
+    def _question(self, qid: str) -> dict | None:
+        return next((q for q in self._questions() if q.get("id") == qid), None)
+
+    def _question_md(self, q: dict) -> str:
+        by_id = {t["id"]: t for t in self.graph.get("tasks", [])}
+        answered = q.get("status") == "answered"
+        lines = [f"## {q['id']} · {'decided' if answered else ('blocking' if q.get('blocking') else 'open')}",
+                 q.get("text", ""), ""]
+        if q.get("asked_by"):
+            lines.append("**Asked by**: " + ", ".join(self._owner_label(x) for x in q["asked_by"]))
+        if answered:
+            board = getattr(self, "answers", {}).get(q["id"]) or {}
+            if q.get("settled") and not q.get("answer"):
+                lines.append(f"**Settled** by you {_ago(q.get('answered_at') or 0)}, without an answer here.")
+            else:
+                where = "on the board" if q.get("answered_on") == "board" else "in the agent's conversation"
+                lines.append(f"**Decision** ({where}, {_ago(q.get('answered_at') or 0)}): {q.get('answer', '')}")
+            if board.get("answer"):
+                got = [a for a in q.get("asked_by", []) if a in board.get("delivered", {})]
+                waiting = [a for a in q.get("asked_by", []) if a not in board.get("delivered", {})]
+                if got:
+                    lines.append(f"**Typed into**: {', '.join(got)}")
+                if waiting:
+                    lines.append(f"**Not yet given to**: {', '.join(waiting)} (g types it in)")
+        if q.get("task_ids"):
+            lines += ["", "**Tasks waiting on it**:"]
+            lines += [f"- **{tid}**: {by_id[tid]['title']} ({by_id[tid]['status']})" for tid in q["task_ids"] if tid in by_id]
+        if answered:
+            hint = ("n: change the answer · c: reopen it · g: jump to the agent" if q.get("answered_on") == "board"
+                    else "n: answer differently · g: jump to the agent")
+        else:
+            hint = "n: answer it here · c: settle it without an answer · g: jump to the agent that asked"
+        lines += ["", f"_{hint}_"]
+        return "\n".join(lines)
+
     # ---------------------------------------------------------------- details
 
     def on_tree_node_highlighted(self, event: Tree.NodeHighlighted) -> None:
@@ -1727,6 +1863,17 @@ class Board(Copying, App):
                                       "something new happens. u: restore it_"]))
         elif kind == "dismissed":
             md.update("## Dismissed alerts\n\nAlerts you dismissed with c or t. u on one restores it.")
+        elif kind in ("question", "decision"):
+            q = self._question(key)
+            md.update(self._question_md(q) if q else "")
+        elif kind == "questions":
+            md.update("## Questions for you\n\nWhat the agents asked you and are waiting on, blocking ones "
+                      "first. Answer one here with n (g then types your answer into the agent, unsent), or "
+                      "in the agent's pane: spook notices either way. Answered ones move to Decisions.")
+        elif kind == "decisions":
+            md.update("## Decisions\n\nQuestions you've answered, newest first, on the board or in an agent's "
+                      "conversation. The analysis treats them as settled, task briefs include them, and agents "
+                      "can list them with `spook decisions`.")
         elif kind == "alert":
             a = g["alerts"][key]
             lines = [f"## {a['severity'].upper()}", a["text"], ""]
@@ -1905,8 +2052,12 @@ class Board(Copying, App):
             out.append(f"- {ICON.get(w['status'], ('?',))[0]} **{w['title']}**: {', '.join(w.get('projects', []))}")
             out += [f"    - needs: {n}" for n in w.get("needs", [])]
             out += [f"    - provides: {p}" for p in w.get("provides", [])]
-        if rec.get("open_questions"):
-            out += ["", "### Open questions"] + [f"- {q}" for q in rec["open_questions"]]
+        qs = rec.get("questions") or [{"text": q, "status": "open"} for q in rec.get("open_questions", [])]
+        if [q for q in qs if q.get("status") != "answered"]:
+            out += ["", "### Questions for you"] + [f"- {q['text']}" for q in qs if q.get("status") != "answered"]
+        if [q for q in qs if q.get("status") == "answered"]:
+            out += ["", "### Decided"] + [f"- {q['text']} → {q.get('answer', '')}" for q in qs
+                                           if q.get("status") == "answered"]
         waiting = [m for m in getattr(self, "inbox", []) if m["to"] == alias]
         if waiting:
             out += ["", "### Messages waiting for it"]
@@ -2173,10 +2324,44 @@ class Board(Copying, App):
                       "Dismiss", go)
         return True
 
+    def _settle_selected_question(self) -> bool:
+        """c on a question: settle it without an answer; on a decision made here: reopen it."""
+        key = self._current_key()
+        if not key or key[0] not in ("question", "decision"):
+            return False
+        q = self._question(key[1])
+        if not q:
+            return True
+        mid = missions.active()
+        if key[0] == "decision":
+            if q.get("answered_on") != "board":
+                self.notify(f"{q['id']} was decided in the agent's conversation. n gives a different answer.",
+                            severity="warning")
+                return True
+
+            def reopen() -> None:
+                questions.reopen(q["id"], mid)
+                _trigger_sync()
+                self.notify(f"{q['id']} reopened; the next rebuild takes it in")
+                self.poll()
+            self._confirm(f"Reopen {q['id']}?\n\n{q.get('text', '')[:300]}\n\nYour answer here is taken back. "
+                          "If an agent already got it, tell it yourself.", "Reopen", reopen)
+            return True
+
+        def settle() -> None:
+            questions.answer(q, "", mid)
+            _trigger_sync()
+            self.notify(f"{q['id']} settled (c on it under Decisions reopens it)")
+            self.poll()
+        self._confirm(f"Settle {q['id']} without an answer?\n\n{q.get('text', '')[:300]}\n\nFor a question "
+                      "answered elsewhere or no longer relevant. It moves to Decisions; nothing is typed to the agent.",
+                      "Settle", settle)
+        return True
+
     def action_close_task(self) -> None:
         if self.query_one(TabbedContent).active != "tab_tasks":
             return
-        if self._dismiss_selected_alert():
+        if self._dismiss_selected_alert() or self._settle_selected_question():
             return
         key = self._current_key()
         if not key or key[0] != "task":
@@ -2411,13 +2596,22 @@ class Board(Copying, App):
             resend = [m] if m.get("delivered_at") else []  # g on a delivered message types it again.
             alias = m["to"]
             on_agents = True  # Deliver what's waiting for that agent; no task prompt.
+        elif (self._current_key() or ("",))[0] in ("question", "decision"):
+            q = self._question(self._current_key()[1]) or {}
+            asked = q.get("asked_by", [])
+            board = getattr(self, "answers", {}).get(q.get("id")) or {}
+            # The asker that hasn't got the board answer yet, else the first open one.
+            alias = next((a for a in asked if not self.records.get(a, {}).get("gone")
+                          and board.get("answer") and a not in board.get("delivered", {})), None) \
+                or next((a for a in asked if not self.records.get(a, {}).get("gone")), asked[0] if asked else None)
+            on_agents = True  # Deliver what's waiting for that agent (its answers); no task prompt.
         else:
             t = self._selected_task()
             owners = t.get("owners", []) if t else []
             # Prefer an owner whose pane is still open.
             alias = next((o for o in owners if not self.records.get(o, {}).get("gone")), owners[0] if owners else None)
         r = self.records.get(alias) if alias else None
-        task = self._selected_task()
+        task = None if on_agents else self._selected_task()
         if task and task.get("departed"):
             self.notify(f"{task['id']}'s agent isn't on this Mission anymore. Add it back with w, "
                         "or press a to start a new agent.", severity="warning")
@@ -2471,6 +2665,20 @@ class Board(Copying, App):
             self._mission_new()  # n means "new" on the Missions tab.
             return
         if self.query_one(TabbedContent).active != "tab_tasks":
+            return
+        key = self._current_key()
+        if key and key[0] in ("question", "decision"):
+            q = self._question(key[1])
+            if q:
+                def done(text: str | None) -> None:
+                    if text:
+                        questions.answer(q, text, missions.active())
+                        _trigger_sync()
+                        who = ", ".join(q.get("asked_by", [])) or "the agent"
+                        self.notify(f"{q['id']} answered. g types it into {who}; the next rebuild applies it.")
+                        self.poll()
+                board = getattr(self, "answers", {}).get(q["id"]) or {}
+                self.push_screen(AnswerEditor(q, board.get("answer", "")), done)
             return
         task = self._selected_task()
         if not task:

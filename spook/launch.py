@@ -12,7 +12,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import herdr, messages, missions, notes
+from . import herdr, messages, missions, notes, questions
 from .paths import read_json, state_dir, write_json
 from .transcript import find_transcript
 from .worker import mission_records
@@ -120,6 +120,15 @@ def write_brief(task: dict, graph: dict) -> Path:
             lines.append(f"- **{t['id']}** {t['title']} ({t['status']}; owner: {own})")
     if alerts:
         lines += ["", "## Alerts"] + [f"- [{a['severity']}] {a['text']}" for a in alerts]
+    qs = [q for q in graph.get("questions", []) if task["id"] in q.get("task_ids", [])]
+    decided = [q for q in qs if q.get("status") == "answered" and q.get("answer")]
+    waiting = [q for q in qs if q.get("status") != "answered"]
+    if decided:
+        lines += ["", "## Decisions the human made (follow these)"]
+        lines += [f"- {q['id']}: {q['text']} → {q['answer']}" for q in decided]
+    if waiting:
+        lines += ["", "## Questions still waiting on the human"]
+        lines += [f"- {q['id']}: {q['text']} (asked by {', '.join(q.get('asked_by', [])) or 'an agent'})" for q in waiting]
 
     related = []
     for alias, r in records.items():
@@ -238,10 +247,11 @@ def plan_prompt(record: dict, task: dict | None, owned: list[dict], graph: dict,
     status = herdr.call("agent", "get", pane_id).get("agent", {}).get("agent_status")
     pending = notes.undelivered(pane_id, [t["id"] for t in owned])
     inbox = messages.pending(to=record["alias"])
+    answers = questions.undelivered(record["alias"])
     inbox += [m for m in resend or [] if m["id"] not in {x["id"] for x in inbox}]
     size = _transcript_size(record)
     plan = {"pane_id": pane_id, "task_id": task["id"] if task else None, "status": status, "prompt": "",
-            "notes": pending, "inbox": [m["id"] for m in inbox], "transcript_size": size,
+            "notes": pending, "inbox": [m["id"] for m in inbox], "answers": list(answers), "transcript_size": size,
             "why_not": None, "pending_other": None}
     if task:
         # A prompt typed since the agent's last turn is still sitting in its input box.
@@ -258,7 +268,7 @@ def plan_prompt(record: dict, task: dict | None, owned: list[dict], graph: dict,
         if others:
             prompt += " I've also added notes on " + " and ".join(
                 f"{t['id']} ({write_brief(t, graph)})" for t in others) + "."
-    elif pending or inbox:
+    elif pending or inbox or answers:
         prompt = ""
         if pending:
             briefs = [str(write_brief(t, graph)) for t in owned if t["id"] in pending]
@@ -266,9 +276,10 @@ def plan_prompt(record: dict, task: dict | None, owned: list[dict], graph: dict,
             prompt = (f"I've added notes on {what} in spook. Read the 'Notes from the human' section of "
                       f"{' and '.join(briefs)} and take them into account.")
     else:
-        plan["why_not"] = f"Nothing new for {record['alias']}: no notes it hasn't seen and no waiting messages."
+        plan["why_not"] = (f"Nothing new for {record['alias']}: no notes it hasn't seen, no answers to its "
+                           "questions and no waiting messages.")
         return plan
-    plan["prompt"] = (prompt + messages.as_prompt(inbox)).strip()
+    plan["prompt"] = (prompt + questions.as_prompt(answers) + messages.as_prompt(inbox)).strip()
     if not plan["why_not"] and status not in ("idle", "done"):
         plan["why_not"] = f"{record['alias']} is {status}, so nothing can be typed now. Try again when it's idle."
     return plan
@@ -284,6 +295,7 @@ def type_prompt(record: dict, plan: dict) -> str:
     herdr.type_text(pane_id, plan["prompt"])
     notes.mark_delivered(pane_id, list(plan["notes"]))
     messages.mark_delivered(plan["inbox"])
+    questions.mark_delivered(record["alias"], plan.get("answers", []))
     if plan["task_id"]:
         # So the next g knows this prompt is still sitting there until the agent takes a turn.
         typed_path = missions.mission_dir() / "typed_prompts.json"

@@ -38,6 +38,11 @@
                        add the sidebar 👻 in herdr's config (validated by herdr, backed up),
                        and add a one-line pointer to `spook guide` to ~/.claude/CLAUDE.md
   open                 dock the board on the right of the current tab (or close it)
+  questions [--all] [--mission ID]
+                       what agents asked the human and are waiting on (Q1, Q2, ...); --all
+                       adds the decisions
+  decisions [--mission ID]
+                       the human's decisions: questions agents asked, and the answers
   models               which model each kind of call uses (agent summaries, task graphs,
                        chat), and the providers in config.toml
   models test [ROLE | PROVIDER:MODEL ...]
@@ -392,7 +397,10 @@ command; there is no file format or API to learn, and nothing to set up.
 ## Look around
   spook task list                  tasks: id, status, priority, owners, title, dependencies
   spook agents                     the other agents and what they're doing
+  spook decisions                  what the human already decided (answers to agents' questions)
+  spook questions                  what agents asked the human that's still open
   spook mission list               the Missions
+Check `spook decisions` before asking the human something: it may be decided already.
 
 ## Add work
 One task per concrete step someone has to do; a short imperative title; the
@@ -526,6 +534,25 @@ def cmd_status() -> None:
     print(f"worker: {read_json(state_dir() / 'status.json', {})}")
 
 
+def cmd_questions(argv: list[str], decided_only: bool) -> None:
+    from . import questions
+    mids, _ = _target_missions(argv)
+    for mid in mids:
+        g = read_json(missions.mission_dir(mid) / "graph.json", {})
+        open_ = [] if decided_only else questions.open_questions(g)
+        decided = questions.decisions(g) if decided_only or "--all" in argv else []
+        print(f"# {missions.info(mid)['name']} ({mid})")
+        if not open_ and not decided:
+            print("No decisions yet." if decided_only else "No open questions.")
+        for q in sorted(open_, key=lambda q: (not q.get("blocking"), q["id"])):
+            waits = f"  [waits: {', '.join(q['task_ids'])}]" if q.get("task_ids") else ""
+            print(f"{q['id']:>4}  {'blocking' if q.get('blocking') else 'open':<8}  "
+                  f"asked by {', '.join(q.get('asked_by', [])) or '?'}: {q.get('text', '')}{waits}")
+        for q in decided:
+            ans = "(settled without an answer)" if q.get("settled") and not q.get("answer") else q.get("answer", "")
+            print(f"{q['id']:>4}  decided   {q.get('text', '')}\n        → {ans}")
+
+
 def cmd_models(argv: list[str]) -> None:
     from . import llm
     from .paths import config_dir
@@ -613,6 +640,10 @@ def main(argv: list[str]) -> None:
         cmd_status()
     elif cmd == "models":
         cmd_models(argv[1:])
+    elif cmd == "questions":
+        cmd_questions(argv[1:], decided_only=False)
+    elif cmd == "decisions":
+        cmd_questions(argv[1:], decided_only=True)
     else:
         print(__doc__)
         sys.exit(2)

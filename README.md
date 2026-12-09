@@ -30,8 +30,11 @@ unowned task, which happens only after you confirm it (see below).
   - two agents changing the same thing, or a change that breaks another agent's work
   - agents blocked on each other; a P0 or P1 task that is unowned, blocked or stuck
   - an agent contradicting your note, or working on a task you closed
+- **Questions for you:** what the agents asked you and are waiting on,
+  blocking ones first, each with the tasks that wait on it. Answer here or in
+  the agent's pane; answered ones become **Decisions**.
 - **Agents:** each agent's goal, current summary, work items, what it needs
-  from other projects, what it provides to them, and open questions.
+  from other projects, what it provides to them, and its questions for you.
 - **Activity:** every background analysis call, live, with timing, cost,
   errors and the queue.
 - **Trash:** tasks you took off the board. Restore them, or delete them for
@@ -250,14 +253,14 @@ arrows, tabs) don't ask.
 | `y` | Copy the detail for what's selected (as markdown). Or drag over text in the detail or the pop-out: it's copied when you let go (`ctrl+c` copies it too) |
 | `m` | Go to the Missions tab |
 | `enter` | Missions tab: make the selected Mission current and show its tasks |
-| `n` | Missions tab: new Mission (on the Tasks tab, `n` is notes) |
+| `n` | Missions tab: new Mission (on the Tasks tab, `n` is notes; on a question, answer it) |
 | `e` | Missions tab: edit the selected Mission's name and scope |
 | `delete` | Missions tab: delete the selected Mission (asks first) |
 | `w` | Choose the agents on this Mission (`space` toggles, `s` saves, `esc` cancels) |
 | `r` | Re-analyze every agent on a Mission now |
-| `g` | Jump to the agent behind the selected task or row. A dialog shows the prompt it would type (never sent): type it and jump, just jump, or cancel. On an unowned task, offers to start one |
+| `g` | Jump to the agent behind the selected task, question or row. A dialog shows the prompt it would type (never sent): type it and jump, just jump, or cancel. On an unowned task, offers to start one |
 | `a` | Start an agent for the selected task |
-| `c` | Mark the selected task done by hand, or reopen a done task (again to undo). On an alert: dismiss it |
+| `c` | Mark the selected task done by hand, or reopen a done task (again to undo). On an alert: dismiss it. On a question: settle it without an answer; on a decision you made here: reopen it |
 | `n` | Add or delete notes on the selected task |
 | `p` | Set the selected task's priority (P0 highest; empty clears it) |
 | `s` | Cycle the task sort: by concern; by status (blocked, unowned, in progress, waiting on dependencies, open, done, dropped); by priority (P0, P1, ..., then none); as a dependency tree (each task with the tasks it depends on beneath it); by your tags (a task with several tags shows under each, untagged ones last); by owner agent (a task with several owners shows under each, unowned ones last); or by when tasks were added or last modified (newest first, grouped Today, Yesterday, Earlier this week, Earlier). Except in those two, higher priorities come first within a group |
@@ -328,6 +331,33 @@ selected Mission's agents.
 Upgrading from 1.0: the first run moves your existing board into a Mission
 called "Default". It adds the agents from the workspaces you were tracking,
 and keeps all your data.
+
+### Questions and decisions
+
+Agents often stop to ask you something: which option to take, whether to go
+ahead, a detail only you know. Spook collects those questions from every agent
+on the Mission into **Questions for you**, at the top of the Tasks tab:
+
+- Each question gets an id (Q1, Q2, ...) and lists who asked it and which tasks
+  wait on it. Blocking ones come first, and the status line counts them.
+- The same question from two agents is one question.
+- Offers aren't questions: "Want me to also add tests?" isn't listed.
+
+Answer a question either way:
+
+- **In the agent's pane**, as usual. Spook notices the reply on the agent's
+  next turn.
+- **On the board:** `n` on the question. `g` on it then types your answer into
+  the agent that asked, without sending it.
+
+`c` on a question settles it without an answer (answered elsewhere, or moot).
+`c` on a decision you made on the board reopens it.
+
+Answered questions move to **Decisions** (collapsed under Questions), newest
+first. Decisions are settled for the analysis, like your notes: it applies them
+to the tasks they concern. Task briefs list the decisions and open questions
+for their task, and agents can read them with `spook decisions` before asking
+you again.
 
 ### Dismissing alerts
 
@@ -575,6 +605,8 @@ bin/spook track --pane w3:p2 --mission M2
 bin/spook task add "Update the client" --depends T4 --mission M2
 bin/spook install-cli                   # `spook` in ~/.local/bin; herdr key and sidebar ghost; CLAUDE.md pointer
 bin/spook models                        # which model each role uses; `models test` checks them
+bin/spook questions [--all]             # what agents asked you that's open (--all: and decisions)
+bin/spook decisions                     # your decisions: the questions you've answered
 bin/spook guide                         # what agents read to learn spook
 ```
 
@@ -690,7 +722,7 @@ Per Mission, in `missions/<id>/`:
 | File | What |
 | --- | --- |
 | `agents.json` | The agents on this Mission |
-| `graph.json` | Concerns, tasks, alerts |
+| `graph.json` | Concerns, tasks, questions (and decisions), alerts |
 | `task_times.json` | When each task was added and last modified (title, status, owners, dependencies, detail, concern or priority changed), for the added and modified sorts. Tasks already on the board when this was introduced have no times until they next change |
 | `hidden_tasks.json` | Completed tasks you hid with `x` |
 | `concern_order.json` | The group order you set with `shift+↑`/`shift+↓` (display only) |
@@ -700,6 +732,7 @@ Per Mission, in `missions/<id>/`:
 | `takeovers.json` | Tasks moved off agents that closed, and to whom |
 | `messages.json` | Messages agents left for each other with `spook tell`, and when you delivered them |
 | `chat.json` | The Chat tab's conversation for this Mission |
+| `answers.json` | Your answers to agents' questions given on the board, and which agents got them |
 | `task_edits.json` | Task fields set with `spook task update` or `p` (kept by the model until released), including priorities |
 | `trash.json` | Trashed tasks, with a snapshot of each |
 | `status_overrides.json` | Statuses set by hand: by you with `c`, or by an agent with `spook task done/reopen` |

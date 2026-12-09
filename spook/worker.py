@@ -13,7 +13,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from . import activity, herdr, llm, missions, notes, tags
+from . import activity, herdr, llm, missions, notes, questions, tags
 from . import analyze
 from .analyze import update_agent_record, update_graph
 from .paths import file_lock, load_config, log, read_json, state_dir, write_json
@@ -716,6 +716,8 @@ def _fingerprint(records: list[dict], mission: str) -> str:
     key += [sorted(summary_problems(mission).items())]
     # The human's notes and tags feed the graph, so changing them warrants a rebuild.
     key += [notes.load(mission), tags.load(mission)]
+    # Answers given on the board are decisions the graph has to take in.
+    key += [{q: (a.get('answer'), a.get('settled')) for q, a in questions.load(mission).items()}]
     # A new graph prompt or schema (a spook update) rebuilds too, so it takes effect without waiting for agents.
     key += [hashlib.sha1((analyze.GRAPH_SYSTEM + json.dumps(analyze.GRAPH_SCHEMA, sort_keys=True)).encode()).hexdigest()]
     return hashlib.sha1(json.dumps(key, sort_keys=True).encode()).hexdigest()
@@ -776,8 +778,8 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
         }
         for r in records
     ]
-    previous = {"concerns": prev.get("concerns", []), "tasks": active_prev, "alerts": prev.get("alerts", [])} \
-        if prev else None
+    previous = {"concerns": prev.get("concerns", []), "tasks": active_prev, "questions": prev.get("questions", []),
+                "alerts": prev.get("alerts", [])} if prev else None
     trashed = [{"id": tid, "title": e["task"]["title"], "status": e["task"]["status"]}
                for tid, e in load_trash(mid).items()]
     overrides = [
@@ -795,10 +797,13 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
     notes_in = [{"task": tid, "at": time.strftime("%Y-%m-%d %H:%M", time.localtime(n["at"])), "text": n["text"]}
                 for tid, ns in notes.load(mid).items() for n in ns]
     tags_in = {tid: ts for tid, ts in tags.load(mid).items() if ts}
+    answers_in = [{"id": qid, "question": a["question"], "answer": a.get("answer", ""), "settled": a.get("settled", False),
+                   "at": time.strftime("%Y-%m-%d %H:%M", time.localtime(a["at"]))}
+                  for qid, a in questions.load(mid).items()]
     started = time.time()
     graph = update_graph(agents_in, previous, trashed, overrides, info.get("scope", ""), reserved,
                          f"[{info['name']}] task graph from {len(records)} agents", added_in, edits_in,
-                         dismissed_in, notes_in, tags_in)
+                         dismissed_in, notes_in, tags_in, answers_in)
     graph.update(fingerprint=fp, updated_at=time.time())
     with file_lock(d / "graph.lock"):
         # The model call takes a while; apply trash/restore done meanwhile.
@@ -816,7 +821,7 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
         if renamed:
             for t in graph["tasks"]:
                 t["depends_on"] = [renamed.get(x, x) for x in t.get("depends_on", [])]
-            for a in graph.get("alerts", []):
+            for a in graph.get("alerts", []) + graph.get("questions", []):
                 a["task_ids"] = [renamed.get(x, x) for x in a.get("task_ids", [])]
         kept = []
         for t in graph["tasks"]:
@@ -862,6 +867,8 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
                         "on this board. It retries on the agent's next turn; r retries now."})
         graph["alerts"] = [a for a in graph.get("alerts", []) if a.get("id") not in dis]
         _ensure_alert_ids(graph["alerts"], set(dis))
+        graph["questions"] = _merge_questions(graph.get("questions") or [], prev.get("questions") or [],
+                                              questions.load(mid))
         # Closed agents own nothing: their tasks go to the workspace's original agent.
         _record_takeovers(mid, _take_over([t for t in kept if not t.get("departed")], records))
         # The human's status decisions win; the model flags conflicts as alerts instead.
@@ -874,4 +881,49 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
         write_graph(gpath, graph)
 
     log(f"[{mid}] graph: {len(graph['tasks'])} tasks ({len(departed)} departed), "
-        f"{len(graph['concerns'])} concerns, {len(graph['alerts'])} alerts")
+        f"{len(graph['concerns'])} concerns, {len(graph['questions'])} questions, {len(graph['alerts'])} alerts")
+
+
+MAX_DECISIONS = 100
+
+
+def _merge_questions(new: list[dict], prev: list[dict], board: dict[str, dict]) -> list[dict]:
+    """The model's questions, made consistent: ids for all, the human's board answers win, and
+    decisions from earlier graphs stay (the decision log) even when the model drops them."""
+    prev_by = {q.get("id"): q for q in prev}
+    taken = set(board) | set(prev_by)
+    nums = [int(x[1:]) for x in taken | {q.get("id", "") for q in new} if str(x)[:1] == "Q" and str(x)[1:].isdigit()]
+    nxt = max(nums, default=0) + 1
+    seen: set[str] = set()
+    out = []
+    for q in new:
+        if not str(q.get("id", "")).startswith("Q") or q["id"] in seen:
+            q["id"] = f"Q{nxt}"
+            nxt += 1
+        seen.add(q["id"])
+        out.append(q)
+    by = {q["id"]: q for q in out}
+    for qid, a in board.items():
+        q = by.get(qid)
+        if q is None:  # Answered on the board but gone from the model's output: keep it.
+            q = {"id": qid, "text": a["question"], "asked_by": a.get("asked_by", []), "task_ids": a.get("task_ids", []),
+                 "blocking": False}
+            out.append(q)
+            by[qid] = q
+        q.update(status="answered", answer=a.get("answer", ""), answered_on="board", answered_at=a["at"],
+                 settled=bool(a.get("settled")))
+    for qid, q in prev_by.items():
+        if qid not in by and q.get("status") == "answered":
+            out.append(q)
+            by[qid] = q
+    now = time.time()
+    for q in out:
+        if q.get("status") == "answered":
+            q.setdefault("answered_at", (prev_by.get(q["id"]) or {}).get("answered_at") or now)
+            q.setdefault("answered_on", (prev_by.get(q["id"]) or {}).get("answered_on") or "conversation")
+        else:
+            for k in ("answered_at", "answered_on", "settled"):
+                q.pop(k, None)
+    decided = sorted((q for q in out if q.get("status") == "answered"), key=lambda q: -q["answered_at"])
+    drop = {q["id"] for q in decided[MAX_DECISIONS:]}
+    return [q for q in out if q["id"] not in drop]

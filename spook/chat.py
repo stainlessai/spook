@@ -122,7 +122,7 @@ def board_context(mission: str) -> str:
         f"# Mission: {info['name']}",
         info.get("scope") or "(no scope)",
         f"# Board (graph updated {when(g.get('updated_at'))})",
-        json.dumps({k: g.get(k, []) for k in ("concerns", "tasks", "alerts")}, indent=1),
+        json.dumps({k: g.get(k, []) for k in ("concerns", "tasks", "questions", "alerts")}, indent=1),
         "# Agents",
         json.dumps(agents, indent=1),
         "# The human's notes on tasks",

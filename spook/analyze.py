@@ -45,9 +45,24 @@ AGENT_SCHEMA = {
                 "required": ["key", "title", "status", "projects", "detail", "needs", "provides"],
             },
         },
-        "open_questions": {"type": "array", "items": {"type": "string"}},
+        "questions": {
+            "type": "array",
+            "description": "Questions this agent asked the human that need the human's answer or decision",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "description": "Stable kebab-case slug; reuse existing keys"},
+                    "text": {"type": "string", "description": "The question in one sentence, with the options if it offered any"},
+                    "blocking": {"type": "boolean", "description": "The agent can't go on (with that work) until it's answered"},
+                    "status": {"type": "string", "enum": ["open", "answered"]},
+                    "answer": {"type": "string", "description": "The human's decision, briefly; empty while open"},
+                    "work_item_keys": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["key", "text", "blocking", "status", "answer", "work_item_keys"],
+            },
+        },
     },
-    "required": ["title", "goal", "summary", "phase", "work_items", "open_questions"],
+    "required": ["title", "goal", "summary", "phase", "work_items", "questions"],
 }
 
 GRAPH_SCHEMA = {
@@ -89,6 +104,23 @@ GRAPH_SCHEMA = {
                 "required": ["id", "title", "status", "concern_id", "projects", "owners", "depends_on", "detail", "evidence"],
             },
         },
+        "questions": {
+            "type": "array",
+            "description": "Questions agents asked the human, open or answered (answered ones are the human's decisions)",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "Stable short id like Q3; reuse the previous question's id for the same question"},
+                    "text": {"type": "string"},
+                    "asked_by": {"type": "array", "items": {"type": "string"}, "description": "Agent ids"},
+                    "task_ids": {"type": "array", "items": {"type": "string"}, "description": "Tasks waiting on the answer"},
+                    "blocking": {"type": "boolean"},
+                    "status": {"type": "string", "enum": ["open", "answered"]},
+                    "answer": {"type": "string", "description": "The decision; empty while open"},
+                },
+                "required": ["id", "text", "asked_by", "task_ids", "blocking", "status", "answer"],
+            },
+        },
         "alerts": {
             "type": "array",
             "description": "Few and important: only what the human must act on soon that the tasks don't already show. Usually empty or a handful.",
@@ -105,7 +137,7 @@ GRAPH_SCHEMA = {
             },
         },
     },
-    "required": ["concerns", "tasks", "alerts"],
+    "required": ["concerns", "tasks", "questions", "alerts"],
 }
 
 AGENT_SYSTEM = """You maintain a running status record for ONE coding-agent conversation, \
@@ -120,6 +152,15 @@ that something elsewhere may depend on or be broken by (APIs, schemas, IAM, conf
 These two fields drive cross-project dependency tracking, so be specific and concrete.
 - Only record what the conversation supports. Do not invent work.
 - Drop items that are fully irrelevant now; keep finished ones as done.
+- `questions` = what this agent asked the human and needs the human to answer or decide: a choice \
+between options, approval to go ahead, missing information, a judgement call. Not questions: offers \
+of optional extra work ("Want me to also add tests?", "Shall I open a PR?"), rhetorical questions, \
+questions the agent answers itself, and questions to other agents (those are `needs`). Write each as \
+one sentence with the options it gave. `blocking` = the agent stopped or can't finish that work \
+until it's answered. When a later message from the human answers or decides it (even implicitly, \
+e.g. by telling the agent to go ahead one way), set status "answered" and `answer` to the decision \
+in a few words. Keep answered questions; they're the human's decisions. Drop an open question the \
+agent later answered itself or that no longer matters.
 - Acting on the spook task board itself is not a work item: closing or reopening a spook task \
 (ids like T3), reporting a task's status, or telling another agent that a task is done or a dependency \
 is met. Record it as a status change and a note on the item it concerns."""
@@ -190,6 +231,18 @@ contradicts a note (e.g. an agent doing what a note says not to do).
 - "Tags" are the human's own labels for sorting and filtering the board. Treat them as a weak \
 hint at most: never derive a status, owner, dependency, concern or alert from a tag alone, and \
 don't mention tags in task text.
+- `questions` are what the agents asked the human (from each record's `questions`), relevant to the \
+Mission. Merge the same question asked by several agents into one (`asked_by` lists them). Link the \
+tasks that wait on the answer in `task_ids`, and keep such tasks' status honest (e.g. "blocked", with \
+"waiting on the human's answer to Q3" in the detail). Give each a stable id (Q1, Q2, ...): reuse the \
+previous question's id for the same question, never reuse an id for a different one. A question \
+answered in an agent's conversation is "answered" with the decision in `answer`. Keep answered \
+questions from the previous graph: they're the human's decisions, and a decision is context for \
+every task it touches. Questions are not alerts; never raise an alert for an open question.
+- "Answers from the human on the board" are the human's decisions, as authoritative as notes: \
+output each of those questions as answered with that answer (same id), and apply the decision to \
+the tasks it concerns. One marked `settled` was closed by the human without an answer: output it \
+as answered with an empty answer.
 - Give each alert a stable id (L1, L2, ...): reuse the previous alert's id when it's about the same \
 issue, and use a new id only for a new issue. "Alerts dismissed by the human" were read and set \
 aside: don't output them or raise the same issue again under another id, unless something materially \
@@ -248,7 +301,7 @@ def update_graph(agent_records: list[dict], previous: dict | None, trashed: list
                  overrides: list[dict], scope: str, reserved_ids: list[str], label: str,
                  added: list[dict] | None = None, edits: list[dict] | None = None,
                  dismissed: list[dict] | None = None, notes: list[dict] | None = None,
-                 tags: dict[str, list[str]] | None = None) -> dict:
+                 tags: dict[str, list[str]] | None = None, answers: list[dict] | None = None) -> dict:
     prompt = "\n\n".join([
         "# Mission scope",
         scope.strip() or "(none: include all of the agents' work)",
@@ -270,6 +323,8 @@ def update_graph(agent_records: list[dict], previous: dict | None, trashed: list
         json.dumps(notes, indent=2) if notes else "(none)",
         "# Tags the human put on tasks (organizing labels only)",
         json.dumps(tags, indent=2) if tags else "(none)",
+        "# Answers from the human on the board (decisions; keep these questions answered)",
+        json.dumps(answers, indent=2) if answers else "(none)",
         "# Reserved task ids (in use elsewhere on this Mission; never output or reuse)",
         ", ".join(reserved_ids) if reserved_ids else "(none)",
     ])
