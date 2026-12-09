@@ -300,7 +300,11 @@ or "Security review". It holds:
   It's summarized once, and each Mission uses that summary.
 - **Scope:** a short description. The Mission's task graph includes only the
   agents' work that fits it, so an agent working on two things shows up on two
-  Missions without mixing them. With no scope, everything is included.
+  Missions without mixing them; when unsure, work is left out. With no scope,
+  everything is included. Either way, work already tracked on another of the
+  agent's Missions stays there unless it clearly fits this one. An agent can
+  fix a board itself with `spook task move T11 --to M1 [--same-as T77]` or
+  `spook task trash T11`.
 - **Its own task graph and your decisions:** notes, trash, manual statuses,
   hidden tasks and briefs. They belong to that Mission only.
 
@@ -491,6 +495,8 @@ spook task update T7 --status blocked --add-depends T12 --owners A3
 spook task update T7 --priority 1       # P1; 0 (P0) is the highest
 spook task update T7 --release status   # hand a field back to the model
 spook task list                         # ids, statuses, priorities, owners, dependencies
+spook task move T11 --to M1 [--same-as T77 | --new]   # move a task to the Mission it belongs on
+spook task trash T11                    # take a task off a board it doesn't belong on
 ```
 
 - Without `--mission`, the task goes on every Mission the calling agent's pane

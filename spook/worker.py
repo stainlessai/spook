@@ -271,7 +271,8 @@ def save_trash(trash: dict[str, dict], mission: str | None = None) -> None:
     write_json(_md(mission) / "trash.json", trash)
 
 
-def trash_task(task_id: str, mission: str | None = None) -> bool:
+def trash_task(task_id: str, mission: str | None = None, by: str | None = None,
+               moved_to: str | None = None) -> bool:
     d = _md(mission)
     with file_lock(d / "graph.lock"):
         g = read_json(d / "graph.json", {})
@@ -279,9 +280,11 @@ def trash_task(task_id: str, mission: str | None = None) -> bool:
         if not task:
             return False
         trash = load_trash(mission)
-        trash[task_id] = {"task": task, "trashed_at": time.time()}
+        trash[task_id] = {"task": task, "trashed_at": time.time(),
+                          **({"by": by} if by else {}), **({"moved_to": moved_to} if moved_to else {})}
         save_trash(trash, mission)
         g["tasks"] = [t for t in g["tasks"] if t["id"] != task_id]
+        _drop_orphan_questions(g, set(trash))
         write_graph(d / "graph.json", g)
     return True
 
@@ -718,9 +721,51 @@ def _fingerprint(records: list[dict], mission: str) -> str:
     key += [notes.load(mission), tags.load(mission)]
     # Answers given on the board are decisions the graph has to take in.
     key += [{q: (a.get('answer'), a.get('settled')) for q, a in questions.load(mission).items()}]
+    # Which other Missions share these agents (and their scopes) decides what belongs here.
+    aset = {r["alias"] for r in records}
+    key += [[(o, missions.info(o).get("scope", "")) for o in _shared_missions(mission, aset)]]
     # A new graph prompt or schema (a spook update) rebuilds too, so it takes effect without waiting for agents.
     key += [hashlib.sha1((analyze.GRAPH_SYSTEM + json.dumps(analyze.GRAPH_SCHEMA, sort_keys=True)).encode()).hexdigest()]
     return hashlib.sha1(json.dumps(key, sort_keys=True).encode()).hexdigest()
+
+
+MAX_ELSEWHERE = 150  # Tasks listed per other Mission, to bound the prompt.
+
+
+def _shared_missions(mid: str, aliases: set[str]) -> list[str]:
+    """Other Missions that have any of these agents (by alias) on them."""
+    amap = read_json(state_dir() / "aliases.json", {})
+    out = []
+    for other in missions.all_missions():
+        if other != mid and aliases & {amap.get(s) for s in missions.members(other)}:
+            out.append(other)
+    return out
+
+
+def work_elsewhere(mid: str, aliases: set[str]) -> list[dict]:
+    """For agents also on other Missions: those Missions and the tasks there that the agents own
+    (or nobody owns), so this Mission's graph doesn't copy work that's tracked there."""
+    out = []
+    for other in _shared_missions(mid, aliases):
+        info = missions.info(other)
+        g = read_json(_md(other) / "graph.json", {})
+        ts = [{"id": t["id"], "title": t["title"], "status": t["status"], "owners": t.get("owners", [])}
+              for t in g.get("tasks", []) if not t.get("owners") or aliases & set(t.get("owners", []))]
+        out.append({"mission": other, "name": info.get("name"), "scope": info.get("scope") or "(none)",
+                    "tasks": ts[-MAX_ELSEWHERE:]})
+    return out
+
+
+def _drop_orphan_questions(g: dict, gone: set[str]) -> None:
+    """Open questions only about tasks that left the board (trashed or moved) go with them."""
+    keep = []
+    for q in g.get("questions", []) or []:
+        ids = q.get("task_ids", [])
+        if q.get("status") != "answered" and ids and set(ids) <= gone:
+            continue
+        q["task_ids"] = [x for x in ids if x not in gone] or ids
+        keep.append(q)
+    g["questions"] = keep
 
 
 def _split_departed(tasks: list[dict], member_aliases: set[str]) -> tuple[list[dict], list[dict]]:
@@ -780,7 +825,8 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
     ]
     previous = {"concerns": prev.get("concerns", []), "tasks": active_prev, "questions": prev.get("questions", []),
                 "alerts": prev.get("alerts", [])} if prev else None
-    trashed = [{"id": tid, "title": e["task"]["title"], "status": e["task"]["status"]}
+    trashed = [{"id": tid, "title": e["task"]["title"], "status": e["task"]["status"],
+                **({"moved_to_mission": e["moved_to"]} if e.get("moved_to") else {})}
                for tid, e in load_trash(mid).items()]
     overrides = [
         {"id": tid, "status": o["status"], "set_by": o.get("by") or "the human",
@@ -803,7 +849,8 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
     started = time.time()
     graph = update_graph(agents_in, previous, trashed, overrides, info.get("scope", ""), reserved,
                          f"[{info['name']}] task graph from {len(records)} agents", added_in, edits_in,
-                         dismissed_in, notes_in, tags_in, answers_in)
+                         dismissed_in, notes_in, tags_in, answers_in,
+                         work_elsewhere(mid, {r["alias"] for r in records}))
     graph.update(fingerprint=fp, updated_at=time.time())
     with file_lock(d / "graph.lock"):
         # The model call takes a while; apply trash/restore done meanwhile.
@@ -869,6 +916,7 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
         _ensure_alert_ids(graph["alerts"], set(dis))
         graph["questions"] = _merge_questions(graph.get("questions") or [], prev.get("questions") or [],
                                               questions.load(mid))
+        _drop_orphan_questions(graph, set(trash))
         # Closed agents own nothing: their tasks go to the workspace's original agent.
         _record_takeovers(mid, _take_over([t for t in kept if not t.get("departed")], records))
         # The human's status decisions win; the model flags conflicts as alerts instead.

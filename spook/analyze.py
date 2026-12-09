@@ -171,7 +171,13 @@ each in its own directory, on problems with crosscutting concerns.
 You get the Mission's scope, each agent's status record and the previous task graph. \
 Produce the updated graph:
 - Agents can work on several things. Include only work relevant to the Mission scope and \
-ignore the rest of an agent's work. If there is no scope, include everything.
+ignore the rest of an agent's work. When there is a scope, include work only if it clearly fits \
+it; leave it out when in doubt. If there is no scope, include everything (except as below).
+- "Work tracked on the agents' other Missions" lists, for agents that are on other Missions too, \
+those Missions (name, scope) and the tasks there. That work belongs there: leave it off this \
+board unless it clearly fits this Mission's scope, even when the other Mission has no scope. \
+Drop a previous task here that duplicates one tracked elsewhere and doesn't clearly fit this \
+scope. The same goes for questions and alerts about such work.
 - Merge work items from different agents that are the same underlying work into one task.
 - Group tasks into concerns. A concern is crosscutting when it spans more than one project.
 - Add `depends_on` edges when one task cannot finish until another does, including when one agent's \
@@ -301,7 +307,8 @@ def update_graph(agent_records: list[dict], previous: dict | None, trashed: list
                  overrides: list[dict], scope: str, reserved_ids: list[str], label: str,
                  added: list[dict] | None = None, edits: list[dict] | None = None,
                  dismissed: list[dict] | None = None, notes: list[dict] | None = None,
-                 tags: dict[str, list[str]] | None = None, answers: list[dict] | None = None) -> dict:
+                 tags: dict[str, list[str]] | None = None, answers: list[dict] | None = None,
+                 elsewhere: list[dict] | None = None) -> dict:
     prompt = "\n\n".join([
         "# Mission scope",
         scope.strip() or "(none: include all of the agents' work)",
@@ -325,6 +332,8 @@ def update_graph(agent_records: list[dict], previous: dict | None, trashed: list
         json.dumps(tags, indent=2) if tags else "(none)",
         "# Answers from the human on the board (decisions; keep these questions answered)",
         json.dumps(answers, indent=2) if answers else "(none)",
+        "# Work tracked on the agents' other Missions (belongs there; see the rules)",
+        json.dumps(elsewhere, indent=2) if elsewhere else "(none)",
         "# Reserved task ids (in use elsewhere on this Mission; never output or reuse)",
         ", ".join(reserved_ids) if reserved_ids else "(none)",
     ])

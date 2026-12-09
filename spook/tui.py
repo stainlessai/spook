@@ -2014,7 +2014,9 @@ class Board(Copying, App):
                     f"## {tid} · {t['title']}",
                     f"**Status**: {t['status']}  ·  **Projects**: {', '.join(t.get('projects', [])) or '—'}",
                     "",
-                    f"**Trashed**: {_ago(e['trashed_at'])}",
+                    f"**Trashed**: {_ago(e['trashed_at'])}" + (f" by {e['by']}" if e.get("by") else "")
+                    + (f", moved to {e['moved_to']} ({missions.info(e['moved_to']).get('name', '?')})"
+                       if e.get("moved_to") and e["moved_to"] in missions.all_missions() else ""),
                     "",
                     t.get("detail", ""),
                     "",

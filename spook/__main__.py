@@ -24,6 +24,12 @@
                        title, detail, status, concern, owners or depends back to the model,
                        and clears priority). Priority: 0 (P0) is highest and means drop
                        everything; use it rarely. Then 1, 2, ... Only people and agents set it.
+  task trash TASK [--mission ID]
+                       take a task off a board that it doesn't belong on (the analysis won't
+                       bring it back; the human can restore it from the Trash tab)
+  task move TASK --to MISSION [--same-as TASK | --new] [--mission ID]
+                       move a task to the Mission it belongs on. --same-as names the task
+                       already tracking it there; --new adds it even if a similar one exists
   task list [--mission ID]
                        the Mission's tasks: id, status, priority, owners, title, dependencies
   tell AGENT TEXT [--task TASK] [--mission ID]
@@ -240,6 +246,8 @@ def cmd_task(argv: list[str]) -> None:
         if not hits:
             sys.exit(f"no task {tid} on " + ", ".join(f"'{missions.info(m)['name']}'" for m in mids))
         print(WHO_SEES)
+    elif sub in ("trash", "move") and len(argv) > 1 and not argv[1].startswith("--"):
+        cmd_task_trash_move(sub, argv[1].strip().upper(), argv[2:])
     elif sub == "update" and len(argv) > 1 and not argv[1].startswith("--"):
         cmd_task_update(argv[1].strip().upper(), argv[2:])
     elif sub == "list":
@@ -253,6 +261,62 @@ def cmd_task(argv: list[str]) -> None:
                 print(f"{t['id']:>5}  {t['status']:<11} {p:<4} {','.join(t.get('owners', [])) or '-':<8} {t['title']}{deps}")
     else:
         sys.exit(__doc__)
+
+
+def _words(s: str) -> set[str]:
+    return {w for w in "".join(c.lower() if c.isalnum() else " " for c in s).split() if len(w) > 2}
+
+
+def cmd_task_trash_move(sub: str, tid: str, argv: list[str]) -> None:
+    """Take a task off a board (trash), or move it to another Mission's board."""
+    from .worker import trash_task
+    mids, alias = _target_missions(argv)
+    hits = [m for m in mids if any(t["id"] == tid for t in
+                                   read_json(missions.mission_dir(m) / "graph.json", {}).get("tasks", []))]
+    if not hits:
+        sys.exit(f"no task {tid} on " + ", ".join(f"'{missions.info(m)['name']}' ({m})" for m in mids))
+    if len(hits) > 1:
+        sys.exit(f"{tid} is on several of your Missions ({', '.join(hits)}); pass --mission ID")
+    src = hits[0]
+    task = next(t for t in read_json(missions.mission_dir(src) / "graph.json", {})["tasks"] if t["id"] == tid)
+    by = None if alias == "the human" else alias
+    name = lambda m: f"'{missions.info(m)['name']}' ({m})"
+    if sub == "trash":
+        trash_task(tid, src, by=by)
+        msg = f"Trashed {tid} on {name(src)}: {task['title']}"
+        print(msg + ". spook's analysis won't bring it back; the human can restore it from the Trash tab.")
+        log(f"{msg} (by {alias})")
+        return
+    dest = _opt(argv, "--to")
+    if not dest:
+        sys.exit("say where: spook task move T11 --to M1 [--same-as T77 | --new]")
+    dest = _mission_id(dest)
+    if dest == src:
+        sys.exit(f"{tid} is already on {name(dest)}")
+    dg = read_json(missions.mission_dir(dest) / "graph.json", {})
+    same = (_opt(argv, "--same-as") or "").strip().upper()
+    if same:
+        target = next((t for t in dg.get("tasks", []) if t["id"] == same), None)
+        if not target:
+            sys.exit(f"no task {same} on {name(dest)}")
+        trash_task(tid, src, by=by, moved_to=dest)
+        msg = f"Moved {tid} off {name(src)}: it's {same} on {name(dest)} ({target['title']})"
+    else:
+        mine = _words(task["title"])
+        close = [t for t in dg.get("tasks", []) if mine and len(mine & _words(t["title"])) / len(mine) >= 0.5]
+        if close and "--new" not in argv:
+            print(f"{name(dest)} may already have this task:")
+            for t in close[:5]:
+                print(f"  {t['id']:>5}  {t['status']:<11} {t['title']}")
+            sys.stdout.flush()
+            sys.exit(f"If one of them is it: spook task move {tid} --to {dest} --same-as <id>. "
+                     f"Otherwise add it there anyway: spook task move {tid} --to {dest} --new")
+        new_id, _ = add_task(dest, task["title"], task.get("detail", ""), [], None, alias)
+        trash_task(tid, src, by=by, moved_to=dest)
+        msg = f"Moved {tid} from {name(src)} to {name(dest)} as {new_id}: {task['title']}"
+    print(msg)
+    log(f"{msg} (by {alias})")
+    print(WHO_SEES)
 
 
 # Agents tend to guess what happens next ("others will see it at the next snapshot").
@@ -416,6 +480,12 @@ first and don't duplicate a task that's already there.
   spook task update T7 --priority 1    0 (P0) = drop everything, rare; then 1, 2, ...
   spook task update T7 --release status   hand a field back to spook's analysis
 What you set sticks: spook's analysis keeps it until released.
+
+## Wrong board?
+A task on a Mission it doesn't belong to (e.g. work tracked on another of your Missions):
+  spook task move T11 --to M1 --same-as T77   it's T77 there; take it off this board
+  spook task move T11 --to M1                 add it there, take it off here
+  spook task trash T11                        it belongs nowhere
 
 ## Talk to other agents
   spook tell A4 "the API now needs X" --task T7
