@@ -259,6 +259,7 @@ arrows, tabs) don't ask.
 | `w` | Choose the agents on this Mission (`space` toggles, `s` saves, `esc` cancels) |
 | `r` | Re-analyze every agent on a Mission now |
 | `g` | Jump to the agent behind the selected task, question or row. A dialog shows the prompt it would type (never sent): type it and jump, just jump, or cancel. On an unowned task, offers to start one |
+| `b` | Agents tab: branch the selected agent out to a new Mission, with its tasks |
 | `a` | Start an agent for the selected task |
 | `c` | Mark the selected task done by hand, or reopen a done task (again to undo). On an alert: dismiss it. On a question: settle it without an answer; on a decision you made here: reopen it |
 | `n` | Add or delete notes on the selected task |
@@ -305,6 +306,13 @@ or "Security review". It holds:
   agent's Missions stays there unless it clearly fits this one. An agent can
   fix a board itself with `spook task move T11 --to M1 [--same-as T77]` or
   `spook task trash T11`.
+- **Branching an agent out:** `b` on the Agents tab moves the selected agent to
+  a new Mission (you give its name and scope). It takes the tasks it alone
+  owns, and unowned tasks that depend on them, with your notes, tags,
+  priorities, statuses, questions and decisions; task ids stay the same. Tick
+  shared tasks to bring them too. The agent leaves the old Mission, whose Trash
+  keeps the moved tasks marked as branched. From the CLI:
+  `spook mission branch A2 "Name" --scope "..." [--with T5,T6]`.
 - **Its own task graph and your decisions:** notes, trash, manual statuses,
   hidden tasks and briefs. They belong to that Mission only.
 

@@ -24,7 +24,7 @@ from .popout import Copying, DetailModal
 from .paths import session_name, read_json, state_dir, write_json
 from .worker import (
     delete_forever, dismiss_alert, live_agents, load_added, load_dismissed, load_edits, load_overrides,
-    load_takeovers, load_task_times, restore_alert, load_trash, mission_records, restore_task, summary_problems,
+    agent_sessions, branch_agent, branch_plan, load_takeovers, load_task_times, restore_alert, load_trash, mission_records, restore_task, summary_problems,
     parse_priority, toggle_done, trash_task, update_task,
 )
 
@@ -219,6 +219,67 @@ class MissionForm(ModalScreen[dict | None]):
             self.dismiss({"name": self.query_one("#mname", Input).value.strip(),
                           "scope": self.query_one("#mscope", TextArea).text.strip()})
         elif event.button.id == "cancel":
+            self.dismiss(None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class BranchForm(ModalScreen[dict | None]):
+    """b on an agent: name and scope for a new Mission, the tasks that go with it, and which
+    shared tasks to bring too."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    DEFAULT_CSS = """
+    BranchForm { align: center middle; }
+    #bform { width: 96%; max-width: 110; height: auto; max-height: 92%; border: round $accent;
+             padding: 1 2; background: $panel; }
+    #bform Label { margin-top: 1; color: $text-muted; width: 100%; }
+    #bscope { height: 4; }
+    #btasks { height: auto; max-height: 10; }
+    #bshared { height: auto; max-height: 8; }
+    #bbuttons { height: auto; margin-top: 1; align-horizontal: right; }
+    #bbuttons Button { margin-left: 2; }
+    """
+
+    def __init__(self, alias: str, src: str, tasks: list[dict], shared: list[dict]) -> None:
+        super().__init__()
+        self.alias, self.src, self.tasks, self.shared = alias, src, tasks, shared
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="bform"):
+            yield Static(f"Branch {self.alias} out of '{missions.info(self.src)['name']}' into a new Mission",
+                         classes="bold")
+            yield Label("Name")
+            yield Input(id="bname", placeholder="e.g. Agent session delete")
+            yield Label("Scope: what belongs on the new Mission (empty: everything the agent does)")
+            yield TextArea("", id="bscope")
+            yield Label(f"Coming along, with notes, tags, priorities, statuses, questions and decisions "
+                        f"({len(self.tasks)}): tasks {self.alias} alone owns, and unowned tasks that depend on them")
+            yield Static("\n".join(f"  {t['id']:>5}  {t['title'][:90]}" for t in self.tasks) or "  (none yet)",
+                         id="btasks")
+            if self.shared:
+                yield Label("Shared with other agents: these stay unless you tick them (space)")
+                yield SelectionList(*[(f"{t['id']}  {t['title'][:70]}  · {', '.join(t.get('owners', []))}",
+                                       t["id"], False) for t in self.shared], id="bshared")
+            yield Label(f"{self.alias} leaves this Mission and joins the new one. The tasks leave this board "
+                        "(kept in its Trash, marked as branched).")
+            with Horizontal(id="bbuttons"):
+                yield Button("Cancel", id="cancel")
+                yield Button("Branch", id="save", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#bname", Input).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "save":
+            name = self.query_one("#bname", Input).value.strip()
+            if not name:
+                self.notify("Give the new Mission a name", severity="warning")
+                return
+            extra = list(self.query_one("#bshared", SelectionList).selected) if self.shared else []
+            self.dismiss({"name": name, "scope": self.query_one("#bscope", TextArea).text.strip(), "extra": extra})
+        else:
             self.dismiss(None)
 
     def action_cancel(self) -> None:
@@ -804,6 +865,7 @@ class Board(Copying, App):
         Binding("e", "mission_edit", "Edit Mission"),
         Binding("delete", "mission_delete", "Delete Mission"),
         Binding("g", "goto", "Jump to agent"),
+        Binding("b", "branch", "Branch agent"),
         Binding("a", "assign", "Start agent"),
         Binding("c", "close_task", "Done"),
         Binding("n", "notes", "Notes"),
@@ -904,6 +966,10 @@ class Board(Copying, App):
             ("g", "Jump to agent", "Jump to the selected agent's pane. A dialog shows the prompt it would type, "
              "pointing it at notes it hasn't seen on tasks it owns and messages other agents left for it "
              "(typed, not sent), or lets you just jump. ✉ shows how many messages are waiting."),
+            ("b", "Branch to new Mission", "Move the selected agent out to a new Mission (name and scope). "
+             "It takes the tasks it alone owns, and unowned tasks that depend on them, with your notes, tags, "
+             "priorities, statuses, questions and decisions; ids stay the same. Tick shared tasks to bring "
+             "them too. The agent leaves this Mission; the tasks go to this board's Trash, marked as branched."),
         ]),
         ("Chat", [
             ("type, enter", "Ask", "Ask about this Mission's board (tasks, alerts, agents' summaries, your notes). "
@@ -2258,6 +2324,33 @@ class Board(Copying, App):
     def action_agents(self) -> None:
         mid = self._mission_cursor() if self._on_missions_tab() else None
         self.push_screen(AgentPicker(mid), lambda _: self.poll())
+
+    def action_branch(self) -> None:
+        if self.query_one(TabbedContent).active != "tab_agents":
+            return
+        table = self.query_one("#agents", DataTable)
+        if not table.row_count:
+            return
+        alias = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
+        src = missions.active()
+        if not agent_sessions(src, alias):
+            self.notify(f"{alias} isn't on this Mission", severity="warning")
+            return
+        plan = branch_plan(src, alias)
+        by_id = {t["id"]: t for t in self.graph.get("tasks", [])}
+
+        def done(res) -> None:
+            if not res:
+                return
+            new, moved = branch_agent(src, alias, res["name"], res["scope"], res["extra"])
+            missions.set_active(new)
+            _trigger_sync()
+            self._missions_sig = None
+            self.poll()
+            self.notify(f"{alias} branched to '{res['name']}' ({new}) with {len(moved)} tasks. "
+                        f"Showing it now; m goes back to the Missions list.")
+        self.push_screen(BranchForm(alias, src, [by_id[x] for x in plan["tasks"] if x in by_id],
+                                    [by_id[x] for x in plan["shared"] if x in by_id]), done)
 
     def _mission_new(self) -> None:
         def made(res):

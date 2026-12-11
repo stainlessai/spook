@@ -30,6 +30,11 @@
   task move TASK --to MISSION [--same-as TASK | --new] [--mission ID]
                        move a task to the Mission it belongs on. --same-as names the task
                        already tracking it there; --new adds it even if a similar one exists
+  mission branch AGENT NAME [--scope TEXT] [--with T5,T6] [--mission ID]
+                       move an agent out to a new Mission, taking the tasks it alone owns
+                       (and unowned ones that depend on them) with their notes, tags,
+                       priorities and statuses, plus its questions and decisions. --with
+                       brings tasks it shares with other agents too
   task list [--mission ID]
                        the Mission's tasks: id, status, priority, owners, title, dependencies
   tell AGENT TEXT [--task TASK] [--mission ID]
@@ -163,6 +168,38 @@ def cmd_track(on: bool, argv: list[str]) -> None:
         rebuild_graph(mid)
 
 
+def cmd_mission_branch(alias: str, name: str, argv: list[str]) -> None:
+    from .worker import agent_sessions, branch_agent, branch_plan
+    if not name:
+        sys.exit("the new Mission needs a name")
+    if _opt(argv, "--mission"):
+        src = _mission_arg(argv)
+    else:
+        on = [m for m in missions.all_missions() if agent_sessions(m, alias)]
+        if not on:
+            sys.exit(f"{alias} isn't on any Mission")
+        if len(on) > 1:
+            sys.exit(f"{alias} is on several Missions ({', '.join(on)}); pass --mission ID for the one to leave")
+        src = on[0]
+    if not agent_sessions(src, alias):
+        sys.exit(f"{alias} isn't on Mission {src}")
+    plan = branch_plan(src, alias)
+    extra = _ids(_opt(argv, "--with"))
+    bad = [x for x in extra if x not in plan["shared"]]
+    if bad:
+        sys.exit(f"--with takes tasks {alias} shares with other agents on {src}: "
+                 f"{', '.join(plan['shared']) or '(none)'}; not {', '.join(bad)}")
+    _, caller = _caller()
+    new, moved = branch_agent(src, alias, name, _opt(argv, "--scope") or "", extra,
+                              None if caller == "the human" else caller)
+    left = [x for x in plan["shared"] if x not in extra]
+    msg = (f"Branched {alias} from '{missions.info(src)['name']}' ({src}) to new Mission '{name}' ({new}), "
+           f"with {len(moved)} task{'s' * (len(moved) != 1)}: {', '.join(moved) or '(none)'}")
+    print(msg + (f". Shared tasks left behind: {', '.join(left)}" if left else ""))
+    log(msg)
+    enqueue("*")
+
+
 def cmd_mission(argv: list[str]) -> None:
     sub = argv[0] if argv else "list"
     if sub == "list":
@@ -171,6 +208,8 @@ def cmd_mission(argv: list[str]) -> None:
             n = len(missions.members(mid))
             print(f"{'*' if mid == act else ' '} {mid}  {m['name']}  ({n} agents)"
                   + (f"\n    scope: {m['scope']}" if m.get("scope") else ""))
+    elif sub == "branch" and len(argv) > 2 and not argv[1].startswith("--"):
+        cmd_mission_branch(argv[1].strip().upper(), argv[2].strip(), argv[3:])
     elif sub == "new" and len(argv) > 1:
         mid = missions.create(argv[1], _opt(argv, "--scope") or "")
         print(f"Created and switched to Mission '{argv[1]}' ({mid})")

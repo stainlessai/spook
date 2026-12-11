@@ -972,3 +972,147 @@ def _merge_questions(new: list[dict], prev: list[dict], board: dict[str, dict]) 
     decided = sorted((q for q in out if q.get("status") == "answered"), key=lambda q: -q["answered_at"])
     drop = {q["id"] for q in decided[MAX_DECISIONS:]}
     return [q for q in out if q["id"] not in drop]
+
+
+# ---------------------------------------------------------------- branching an agent to a new Mission
+
+# Per-task files that travel with a branched task (task id -> entry).
+_TASK_KEYED = ["added_tasks.json", "task_edits.json", "task_notes.json", "task_tags.json",
+               "status_overrides.json", "task_times.json", "takeovers.json"]
+# Per-pane files whose entries point at a task.
+_PANE_TASK = ["launches.json", "typed_prompts.json"]
+
+
+def agent_sessions(mission: str, alias: str) -> list[str]:
+    """The agent's session ids among the Mission's members."""
+    amap = read_json(state_dir() / "aliases.json", {})
+    return [sid for sid in missions.members(mission) if amap.get(sid) == alias]
+
+
+def branch_plan(mission: str, alias: str) -> dict:
+    """What branching this agent out would take along: {"tasks": [ids], "shared": [ids]}.
+    tasks = tasks it alone owns, plus unowned tasks that depend on those (transitively);
+    shared = tasks it owns with others (stay behind unless chosen)."""
+    g = read_json(_md(mission) / "graph.json", {})
+    tasks = [t for t in g.get("tasks", []) if not t.get("departed")]
+    mine = {t["id"] for t in tasks if t.get("owners") == [alias]}
+    shared = [t["id"] for t in tasks if alias in t.get("owners", []) and t.get("owners") != [alias]]
+    return {"tasks": _with_unowned_dependents(tasks, mine), "shared": shared}
+
+
+def _with_unowned_dependents(tasks: list[dict], ids: set[str]) -> list[str]:
+    ids = set(ids)
+    grew = True
+    while grew:
+        grew = False
+        for t in tasks:
+            if t["id"] not in ids and not t.get("owners") and set(t.get("depends_on", [])) & ids:
+                ids.add(t["id"])
+                grew = True
+    return [t["id"] for t in tasks if t["id"] in ids]
+
+
+def branch_agent(src: str, alias: str, name: str, scope: str = "", extra: list[str] | None = None,
+                 by: str | None = None) -> tuple[str, list[str]]:
+    """Move an agent out of `src` into a new Mission, taking its tasks with everything the human
+    set on them (notes, tags, priorities, statuses, edits, briefs), its questions and decisions,
+    and messages waiting for it. Task and question ids stay the same: the new board starts empty.
+    The old board keeps the moved tasks in its Trash, marked as branched. Returns (new id, task ids)."""
+    sids = agent_sessions(src, alias)
+    if not sids:
+        raise ValueError(f"{alias} isn't on Mission {src}")
+    sd = _md(src)
+    with file_lock(sd / "graph.lock"):
+        g = read_json(sd / "graph.json", {})
+        tasks = [t for t in g.get("tasks", []) if not t.get("departed")]
+        plan = branch_plan(src, alias)
+        move = set(_with_unowned_dependents(tasks, set(plan["tasks"]) | (set(extra or []) & {t["id"] for t in tasks})))
+        by_id = {t["id"]: t for t in g.get("tasks", [])}
+        was = missions.active()
+        new = missions.create(name, scope)
+        missions.set_active(was)  # Callers choose whether to show the new Mission.
+        nd = _md(new)
+        # Tasks: same ids; a dependency left behind becomes a line in the detail.
+        out = []
+        for t in g.get("tasks", []):
+            if t["id"] not in move:
+                continue
+            t = {k: v for k, v in t.items() if k != "departed"}
+            behind = [x for x in t.get("depends_on", []) if x not in move]
+            t["depends_on"] = [x for x in t.get("depends_on", []) if x in move]
+            if behind:
+                waits = "; ".join(f"{x} ({by_id[x]['title']})" if x in by_id else x for x in behind)
+                t["detail"] = (t.get("detail", "") + f"\n\nWaits on tasks on Mission '{missions.info(src)['name']}' "
+                               f"({src}): {waits}").strip()
+            out.append(t)
+        cids = {t.get("concern_id") for t in out}
+        qs = g.get("questions", []) or []
+        moved_q = [q for q in qs if (q.get("task_ids") and set(q["task_ids"]) <= move)
+                   or (not q.get("task_ids") and q.get("asked_by") == [alias])]
+        mq = {q["id"] for q in moved_q}
+        write_graph(nd / "graph.json", {
+            "concerns": [c for c in g.get("concerns", []) if c["id"] in cids],
+            "tasks": out, "questions": moved_q, "alerts": [],
+            "branched_from": {"mission": src, "agent": alias, "at": time.time()},
+        })
+        # Per-task state moves with the tasks.
+        for f in _TASK_KEYED:
+            data = read_json(sd / f, {})
+            if any(k in move for k in data):
+                write_json(nd / f, {k: v for k, v in data.items() if k in move})
+                write_json(sd / f, {k: v for k, v in data.items() if k not in move})
+        hidden = read_json(sd / "hidden_tasks.json", [])
+        if set(hidden) & move:
+            write_json(nd / "hidden_tasks.json", sorted(set(hidden) & move))
+            write_json(sd / "hidden_tasks.json", sorted(set(hidden) - move))
+        delivered = read_json(sd / "notes_delivered.json", {})
+        nd_del = {p: {k: v for k, v in ts.items() if k in move} for p, ts in delivered.items()}
+        if any(nd_del.values()):
+            write_json(nd / "notes_delivered.json", {p: ts for p, ts in nd_del.items() if ts})
+        for f in _PANE_TASK:
+            data = read_json(sd / f, {})
+            mv = {p: e for p, e in data.items() if e.get("task_id") in move}
+            if mv:
+                write_json(nd / f, mv)
+                write_json(sd / f, {p: e for p, e in data.items() if p not in mv})
+        if (sd / "briefs").is_dir():
+            for tid in move:
+                b = sd / "briefs" / f"{tid}.md"
+                if b.exists():
+                    (nd / "briefs").mkdir(exist_ok=True)
+                    b.rename(nd / "briefs" / b.name)
+        ans = read_json(sd / "answers.json", {})
+        if set(ans) & mq:
+            write_json(nd / "answers.json", {k: v for k, v in ans.items() if k in mq})
+            write_json(sd / "answers.json", {k: v for k, v in ans.items() if k not in mq})
+        # The old board: tasks to the Trash (marked), their questions gone with them.
+        trash = load_trash(src)
+        for t in g.get("tasks", []):
+            if t["id"] in move:
+                trash[t["id"]] = {"task": t, "trashed_at": time.time(), "moved_to": new,
+                                  "branched": True, **({"by": by} if by else {})}
+        save_trash(trash, src)
+        g["tasks"] = [t for t in g.get("tasks", []) if t["id"] not in move]
+        g["questions"] = [q for q in qs if q["id"] not in mq]
+        used = {t.get("concern_id") for t in g["tasks"]}
+        g["concerns"] = [c for c in g.get("concerns", []) if c["id"] in used]
+        write_graph(sd / "graph.json", g)
+    # Messages waiting for the agent go where it goes.
+    with file_lock(sd / "messages.lock"):
+        msgs = read_json(sd / "messages.json", [])
+        mine = [m for m in msgs if m.get("to") == alias and not m.get("delivered_at")]
+        if mine:
+            write_json(nd / "messages.json", mine)
+            write_json(sd / "messages.json", [m for m in msgs if m not in mine])
+    # Membership: off the old Mission, onto the new one with the same pane details.
+    mem = missions.members(src)
+    with missions._lock():
+        nm = missions.members(new)
+        for sid in sids:
+            nm[sid] = dict(mem[sid])
+        missions._save_members(new, nm)
+    for sid in sids:
+        missions.remove_agent(src, sid)
+    log(f"branched {alias} from {src} to {new} ('{name}') with {len(out)} tasks, {len(moved_q)} questions")
+    return new, [t["id"] for t in out]
+
