@@ -47,7 +47,7 @@ AGENT_SCHEMA = {
         },
         "questions": {
             "type": "array",
-            "description": "Questions this agent asked the human that need the human's answer or decision",
+            "description": "Real decisions this agent asked the human for (choices, tradeoffs, risky approvals); not requests, check-ins or offers",
             "items": {
                 "type": "object",
                 "properties": {
@@ -152,15 +152,22 @@ that something elsewhere may depend on or be broken by (APIs, schemas, IAM, conf
 These two fields drive cross-project dependency tracking, so be specific and concrete.
 - Only record what the conversation supports. Do not invent work.
 - Drop items that are fully irrelevant now; keep finished ones as done.
-- `questions` = what this agent asked the human and needs the human to answer or decide: a choice \
-between options, approval to go ahead, missing information, a judgement call. Not questions: offers \
-of optional extra work ("Want me to also add tests?", "Shall I open a PR?"), rhetorical questions, \
-questions the agent answers itself, and questions to other agents (those are `needs`). Write each as \
+- `questions` = decisions this agent asked the human for: a real decision only the human can make, one that shapes the work: a choice between \
+approaches or designs, a tradeoff, a product or scope call, or approval of something risky or hard \
+to undo (a prod deploy, deleting data, a breaking change). Not questions: requests for the human to \
+do something or check something ("Will you run the k3s tests?", "Can you confirm it in a browser?", \
+"Please review the doc") — that's work, which belongs in tasks; go-ahead check-ins with no real \
+alternative ("Shall I continue?", "Should I commit?", "Want me to release it?"); offers of optional \
+extra work ("Want me to also add tests?"); status or timing questions ("When should this ship?" \
+unless it's a real tradeoff); minor details the agent can reasonably pick itself; rhetorical \
+questions, questions the agent answers itself, and questions to other agents (those are `needs`). \
+When in doubt, leave it out: the human wants few questions, each worth deciding. Write each as \
 one sentence with the options it gave. `blocking` = the agent stopped or can't finish that work \
 until it's answered. When a later message from the human answers or decides it (even implicitly, \
 e.g. by telling the agent to go ahead one way), set status "answered" and `answer` to the decision \
 in a few words. Keep answered questions; they're the human's decisions. Drop an open question the \
-agent later answered itself or that no longer matters.
+agent later answered itself or that no longer matters, and drop any question (open or answered) that \
+isn't a real decision by the rule above.
 - Acting on the spook task board itself is not a work item: closing or reopening a spook task \
 (ids like T3), reporting a task's status, or telling another agent that a task is done or a dependency \
 is met. Record it as a status change and a note on the item it concerns."""
@@ -237,8 +244,18 @@ contradicts a note (e.g. an agent doing what a note says not to do).
 - "Tags" are the human's own labels for sorting and filtering the board. Treat them as a weak \
 hint at most: never derive a status, owner, dependency, concern or alert from a tag alone, and \
 don't mention tags in task text.
-- `questions` are what the agents asked the human (from each record's `questions`), relevant to the \
-Mission. Merge the same question asked by several agents into one (`asked_by` lists them). Link the \
+- `questions` are the decisions the agents asked the human for (from each record's `questions`), \
+relevant to the Mission. Only real decisions: a real decision only the human can make, one that shapes the work: a choice between \
+approaches or designs, a tradeoff, a product or scope call, or approval of something risky or hard \
+to undo (a prod deploy, deleting data, a breaking change). Not questions: requests for the human to \
+do something or check something ("Will you run the k3s tests?", "Can you confirm it in a browser?", \
+"Please review the doc") — that's work, which belongs in tasks; go-ahead check-ins with no real \
+alternative ("Shall I continue?", "Should I commit?", "Want me to release it?"); offers of optional \
+extra work ("Want me to also add tests?"); status or timing questions ("When should this ship?" \
+unless it's a real tradeoff); minor details the agent can reasonably pick itself; rhetorical \
+questions, questions the agent answers itself, and questions to other agents (those are `needs`). \
+When in doubt, leave it out: the human wants few questions, each worth deciding. Drop previous questions, open or \
+answered, that aren't real decisions (unless answered on the board). Merge the same question asked by several agents into one (`asked_by` lists them). Link the \
 tasks that wait on the answer in `task_ids`, and keep such tasks' status honest (e.g. "blocked", with \
 "waiting on the human's answer to Q3" in the detail). Give each a stable id (Q1, Q2, ...): reuse the \
 previous question's id for the same question, never reuse an id for a different one. A question \

@@ -936,8 +936,9 @@ MAX_DECISIONS = 100
 
 
 def _merge_questions(new: list[dict], prev: list[dict], board: dict[str, dict]) -> list[dict]:
-    """The model's questions, made consistent: ids for all, the human's board answers win, and
-    decisions from earlier graphs stay (the decision log) even when the model drops them."""
+    """The model's questions, made consistent: ids for all, and the human's board answers win and
+    stay. Decisions made in a conversation stay only while the model keeps them: they live on in the
+    agents' records, and the model drops ones that turn out not to be real decisions."""
     prev_by = {q.get("id"): q for q in prev}
     taken = set(board) | set(prev_by)
     nums = [int(x[1:]) for x in taken | {q.get("id", "") for q in new} if str(x)[:1] == "Q" and str(x)[1:].isdigit()]
@@ -960,10 +961,6 @@ def _merge_questions(new: list[dict], prev: list[dict], board: dict[str, dict]) 
             by[qid] = q
         q.update(status="answered", answer=a.get("answer", ""), answered_on="board", answered_at=a["at"],
                  settled=bool(a.get("settled")))
-    for qid, q in prev_by.items():
-        if qid not in by and q.get("status") == "answered":
-            out.append(q)
-            by[qid] = q
     now = time.time()
     for q in out:
         if q.get("status") == "answered":
