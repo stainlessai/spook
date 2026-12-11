@@ -1082,10 +1082,11 @@ class Board(Copying, App):
         self.calls: list[dict] = []
         self.screen.set_class(self.size.width < self.NARROW_COLS, "narrow")
         self.screen.set_class(not read_json(state_dir() / "board_prefs.json", {}).get("details", True), "nodetail")
+        self._ghost_ws = herdr.workspace_of(os.environ["HERDR_PANE_ID"]) if os.environ.get("HERDR_PANE_ID") else None
+        missions.use_workspace(self._ghost_ws)  # This board shows its workspace's Mission.
         self._register_pane(True)
         self.poll()
         self.set_interval(1, self.poll)
-        self._ghost_ws = herdr.workspace_of(os.environ["HERDR_PANE_ID"]) if os.environ.get("HERDR_PANE_ID") else None
         self._show_ghost()
         self.set_interval(herdr.BOARD_TOKEN_TTL_MS / 3000, self._show_ghost)
         tree.focus()

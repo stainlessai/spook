@@ -8,7 +8,8 @@
                        opts: --pane ID | --workspace ID (default: current workspace)
   mission list
   mission new NAME [--scope TEXT]   prints the new Mission's id
-  mission use ID
+  mission use ID       show this Mission on this workspace's board (each herdr workspace
+                       remembers its own; outside herdr, sets the default)
   mission rename ID NEW_NAME
   mission scope ID TEXT
                        Missions are named by id (M1, M2, ...; see `mission list`), never by name.
@@ -217,6 +218,10 @@ def cmd_mission(argv: list[str]) -> None:
         mid = _mission_id(argv[1])
         if sub == "use":
             missions.set_active(mid)
+            ws = missions.current_workspace()
+            print(f"{'This workspace' if ws else 'The default'} now shows Mission "
+                  f"'{missions.info(mid)['name']}' ({mid})")
+            return
         elif sub == "rename" and len(argv) > 2:
             missions.update(mid, name=argv[2])
         elif sub == "scope" and len(argv) > 2:
@@ -715,8 +720,14 @@ def cmd_models(argv: list[str]) -> None:
           "\"provider:model\". `spook models test` checks they work.")
 
 
+# Background work (hooks, sync, the worker) covers every Mission; the rest acts on the workspace's.
+UNPINNED = {"hook", "closed", "sync", "open", "board", "detail", "install-cli"}
+
+
 def main(argv: list[str]) -> None:
     cmd = argv[0] if argv else "board"
+    if cmd not in UNPINNED and os.environ.get("HERDR_WORKSPACE_ID"):
+        missions.use_workspace(os.environ["HERDR_WORKSPACE_ID"])
     if cmd == "hook":
         cmd_hook()
     elif cmd == "closed":

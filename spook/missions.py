@@ -100,8 +100,56 @@ def all_missions() -> dict[str, dict]:
     return load_registry()["missions"]
 
 
+# ---------------------------------------------------------------- the Mission each workspace shows
+#
+# Each herdr workspace remembers which Mission its board shows (workspace_missions.json). A process
+# that knows its workspace (the board, or a command run in a herdr pane) calls use_workspace();
+# from then on active() means that workspace's Mission there. The registry's "active" is the last
+# Mission chosen anywhere: the fallback for a workspace with none yet, and for everything else.
+
+_workspace: str | None = None
+
+
+def _ws_path() -> Path:
+    return state_dir() / "workspace_missions.json"
+
+
+def use_workspace(workspace_id: str | None) -> None:
+    """Make active() and set_active() in this process mean this workspace's Mission."""
+    global _workspace
+    _workspace = workspace_id or None
+    if _workspace and _workspace not in read_json(_ws_path(), {}):
+        _set_workspace_mission(_workspace, _default_for(_workspace))
+
+
+def current_workspace() -> str | None:
+    return _workspace
+
+
+def _default_for(workspace_id: str) -> str:
+    """The Mission most of this workspace's agents are on, else the last one chosen anywhere."""
+    counts = {}
+    for mid in all_missions():
+        n = sum(1 for m in members(mid).values() if m.get("workspace") == workspace_id)
+        if n:
+            counts[mid] = n
+    return max(counts, key=lambda m: (counts[m], m == load_registry()["active"])) if counts else load_registry()["active"]
+
+
+def _set_workspace_mission(workspace_id: str, mission: str) -> None:
+    with file_lock(state_dir() / "workspace_missions.lock"):
+        m = read_json(_ws_path(), {})
+        m[workspace_id] = mission
+        write_json(_ws_path(), m)
+
+
 def active() -> str:
-    return load_registry()["active"]
+    reg = load_registry()
+    if _workspace:
+        mid = read_json(_ws_path(), {}).get(_workspace)
+        if mid in reg["missions"]:
+            return mid
+    return reg["active"]
 
 
 def info(mission: str | None = None) -> dict:
@@ -111,7 +159,7 @@ def info(mission: str | None = None) -> dict:
 
 def mission_dir(mission: str | None = None) -> Path:
     reg = load_registry()  # Also runs the one-time migration on first use.
-    d = state_dir() / "missions" / (mission or reg["active"])
+    d = state_dir() / "missions" / (mission or active())
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -124,21 +172,27 @@ def find(mission_id: str) -> str | None:
 
 
 def set_active(mission: str) -> None:
+    """Show this Mission: in this workspace (when the process knows it), and as the last chosen."""
     with _lock():
         reg = load_registry()
-        if mission in reg["missions"]:
-            reg["active"] = mission
-            _save_registry(reg)
+        if mission not in reg["missions"]:
+            return
+        reg["active"] = mission
+        _save_registry(reg)
+    if _workspace:
+        _set_workspace_mission(_workspace, mission)
 
 
-def create(name: str, scope: str = "") -> str:
+def create(name: str, scope: str = "", show: bool = True) -> str:
+    """A new Mission; with show, it becomes the one shown (in this workspace, if known)."""
     with _lock():
         reg = load_registry()
         mid = _take_id(reg)
         reg["missions"][mid] = {"name": name.strip(), "scope": scope.strip(), "created_at": time.time()}
-        reg["active"] = mid
         _save_registry(reg)
     mission_dir(mid)
+    if show:
+        set_active(mid)
     return mid
 
 

@@ -1181,9 +1181,7 @@ def branch_agent(src: str, alias: str, name: str, scope: str = "", extra: list[s
         plan = branch_plan(src, alias)
         move = set(_with_unowned_dependents(tasks, set(plan["tasks"]) | (set(extra or []) & {t["id"] for t in tasks})))
         by_id = {t["id"]: t for t in g.get("tasks", [])}
-        was = missions.active()
-        new = missions.create(name, scope)
-        missions.set_active(was)  # Callers choose whether to show the new Mission.
+        new = missions.create(name, scope, show=False)  # Callers choose whether to show it.
         nd = _md(new)
         # Tasks: same ids; a dependency left behind becomes a line in the detail.
         out = []

@@ -271,7 +271,7 @@ arrows, tabs) don't ask.
 | `z` | Pop the detail out into a large window for reading: in herdr it covers the whole tab and puts the layout back when it closes (outside herdr, the whole board). It stays current as the board updates; `esc` or `q` closes it. Works with the detail pane hidden |
 | `y` | Copy the detail for what's selected (as markdown). Or drag over text in the detail or the pop-out: it's copied when you let go (`ctrl+c` copies it too) |
 | `m` | Go to the Missions tab |
-| `enter` | Missions tab: make the selected Mission current and show its tasks |
+| `enter` | Missions tab: show the selected Mission on this workspace's board |
 | `n` | Missions tab: new Mission (on the Tasks tab, `n` is notes; on a question, answer it) |
 | `e` | Missions tab: edit the selected Mission's name and scope |
 | `delete` | Missions tab: delete the selected Mission (asks first) |
@@ -356,6 +356,12 @@ selected Mission's agents.
   its alias.
 - **New agents aren't added automatically.** Add them with `w`. Agents you
   start from the board with `a` join the current Mission.
+- **Each herdr workspace shows its own Mission.** A board shows the Mission
+  chosen for its workspace, so boards in different workspaces can show
+  different Missions; switching (`enter` on the Missions tab) changes only this
+  workspace's. A workspace's first board shows the Mission most of its agents
+  are on, else the last one you chose. `spook mission use M3` run in a herdr
+  pane does the same for that pane's workspace.
 - **Deleting a Mission** (Missions tab, `delete`) asks first. Its folder moves to
   `missions/_deleted/` in the state directory, so it can be recovered by hand.
 
@@ -746,7 +752,8 @@ Shared:
 
 | File | What |
 | --- | --- |
-| `missions.json` | Missions (name, scope) and which one is shown |
+| `missions.json` | Missions (name, scope) and the last one chosen |
+| `workspace_missions.json` | Which Mission each herdr workspace's board shows |
 | `agents/<session>.json` | Per-agent summary and transcript read position |
 | `aliases.json` | Agent ids (A1, A2…), shared by all Missions |
 | `activity.jsonl` | Background call log (trimmed to 2000 lines) |
