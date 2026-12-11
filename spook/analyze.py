@@ -338,13 +338,57 @@ def update_agent_record(previous: dict | None, meta: dict, digest: str, first_as
     return model_json("agent", AGENT_SYSTEM, "\n\n".join(parts), AGENT_SCHEMA, label)
 
 
+_P = GRAPH_SCHEMA["properties"]
+GRAPH_PATCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "tasks_upsert": {"type": "array", "items": _P["tasks"]["items"],
+                         "description": "New tasks, and the full new version of each task that must change; nothing else"},
+        "tasks_remove": {"type": "array", "items": {"type": "string"}, "description": "Ids of tasks to take off the board"},
+        "concerns_upsert": {"type": "array", "items": _P["concerns"]["items"],
+                            "description": "New concerns, and ones whose name or description must change"},
+        "concerns_remove": {"type": "array", "items": {"type": "string"}},
+        "questions_upsert": {"type": "array", "items": _P["questions"]["items"],
+                             "description": "New questions, and ones whose status, answer or links change"},
+        "questions_remove": {"type": "array", "items": {"type": "string"}},
+        "alerts": _P["alerts"],
+        "closed_messages": _P["closed_messages"],
+    },
+    "required": ["tasks_upsert", "tasks_remove", "concerns_upsert", "concerns_remove", "questions_upsert",
+                 "questions_remove", "alerts", "closed_messages"],
+}
+
+PATCH_RULES = """
+
+You are updating the previous graph, not rewriting it. Output only changes:
+- "What changed since the previous graph" says which agents' records and which of the human's \
+inputs are new. Change only tasks, concerns and questions those changes affect. Everything you \
+don't mention stays exactly as it is.
+- `tasks_upsert`: each new task, and the complete new version of each task that must change (same \
+id). Never reword, regroup or re-describe a task without new information that calls for it: a stable \
+board matters more than polished wording.
+- `tasks_remove`: tasks that should leave the board (merged into another, out of scope, never real). \
+A finished task is not removed: upsert it with status "done".
+- New ids: tasks from the given next free task id upward, questions likewise, concerns with a new \
+short id. Never give a new task an id that's on the board, reserved or in the trash.
+- `alerts` is the complete current list (it's short): keep the previous alerts that still apply.
+- Empty lists are the normal answer when nothing needs changing."""
+
+
 def update_graph(agent_records: list[dict], previous: dict | None, trashed: list[dict],
                  overrides: list[dict], scope: str, reserved_ids: list[str], label: str,
                  added: list[dict] | None = None, edits: list[dict] | None = None,
                  dismissed: list[dict] | None = None, notes: list[dict] | None = None,
                  tags: dict[str, list[str]] | None = None, answers: list[dict] | None = None,
-                 elsewhere: list[dict] | None = None, waiting_msgs: list[dict] | None = None) -> dict:
-    prompt = "\n\n".join([
+                 elsewhere: list[dict] | None = None, waiting_msgs: list[dict] | None = None,
+                 patch: dict | None = None) -> dict:
+    """The whole graph, or with `patch` ({changed, next_task_id, next_question_id}) only the changes."""
+    prompt = "\n\n".join(([
+        "# What changed since the previous graph (update only what these affect)",
+        json.dumps(patch["changed"], indent=2),
+        "# Next free ids",
+        f"task {patch['next_task_id']}, question {patch['next_question_id']}",
+    ] if patch else []) + [
         "# Mission scope",
         scope.strip() or "(none: include all of the agents' work)",
         "# Agents",
@@ -374,4 +418,47 @@ def update_graph(agent_records: list[dict], previous: dict | None, trashed: list
         "# Reserved task ids (in use elsewhere on this Mission; never output or reuse)",
         ", ".join(reserved_ids) if reserved_ids else "(none)",
     ])
+    if patch:
+        return model_json("graph", GRAPH_SYSTEM + PATCH_RULES, prompt, GRAPH_PATCH_SCHEMA, label)
     return model_json("graph", GRAPH_SYSTEM, prompt, GRAPH_SCHEMA, label)
+
+
+STALE_SYSTEM = """You review a task board for a human running several coding agents. Each task \
+listed here looks stale: nobody seems to be working on it, or its owner seems finished or stuck. \
+Using the owners' current records and the human's notes, decide each one:
+- "done": the work was clearly finished (an agent says so, or it shipped).
+- "dropped": it was clearly abandoned, superseded by another task, or no longer relevant.
+- "keep": it's still real work someone should do, or you're not sure. When in doubt, keep.
+Give a short reason that cites the evidence (which agent said what, or which task replaced it). \
+Never close a task only because it's old or unowned."""
+
+STALE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "decisions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "verdict": {"type": "string", "enum": ["keep", "done", "dropped"]},
+                    "reason": {"type": "string"},
+                },
+                "required": ["id", "verdict", "reason"],
+            },
+        },
+    },
+    "required": ["decisions"],
+}
+
+
+def review_stale(scope: str, candidates: list[dict], owners: list[dict], other_tasks: list[dict],
+                 notes: list[dict], label: str) -> dict:
+    prompt = "\n\n".join([
+        "# Mission scope", scope.strip() or "(none)",
+        "# Tasks to review (with why each looks stale)", json.dumps(candidates, indent=2),
+        "# Their owners' current records", json.dumps(owners, indent=2) if owners else "(none: unowned)",
+        "# The rest of the board (titles and statuses, to spot replacements)", json.dumps(other_tasks),
+        "# Notes from the human on these tasks", json.dumps(notes, indent=2) if notes else "(none)",
+    ])
+    return model_json("graph", STALE_SYSTEM, prompt, STALE_SCHEMA, label)

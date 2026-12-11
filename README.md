@@ -52,11 +52,30 @@ agent finishes a turn
           Antigravity: ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl)
       2. digest them: user asks, agent replies, files edited, commands run
       3. model call → update that agent's summary
-      4. model call → rebuild the task graph of each Mission the agent is on
+      4. model call → update the task graph of each Mission the agent is on:
+         only the changes, given what changed since the last update
          (by default headless Claude Code, `claude -p`; see "Models and providers")
+      5. once a day per Mission: a staleness review of tasks nobody seems to be on
   → the board picks up the change within a second
 ```
 
+- Graph updates are patches: the model is told which agents and which of your
+  inputs changed, and returns only the tasks, concerns and questions those
+  affect. The rest of the board stays exactly as it was, so tasks don't get
+  reworded between updates, and an update takes seconds instead of minutes. A
+  full rewrite happens when there's no board yet, when spook's rules or the
+  Mission's scope change, at least weekly, and when you press `r`.
+- The staleness review asks the model, once a day, about open tasks with no
+  owner and no change for 3 days, tasks whose owners' panes all closed, and
+  tasks sitting unchanged while their owners are finished or waiting on you.
+  It closes only what the evidence shows is done or abandoned, and the task's
+  detail says why (`c` reopens). It never closes a task just for being old.
+- Open tasks nobody is on (no owner, or every owner's pane closed) that haven't
+  changed for 3 days move to a collapsed **Unattended** group at the bottom of
+  the Tasks tab. They're still real work: `a` starts an agent on one, and any
+  update moves a task back.
+- Each Mission's `changes.jsonl` logs what every update did to each task;
+  a task's detail shows its recent changes.
 - Herdr reports each agent's Claude session id, and spook uses it to find the
   agent's transcript file.
 - Transcripts are mostly tool output. The digest drops that and is typically

@@ -706,7 +706,8 @@ def process(items: list[str]) -> None:
     # Each Mission rebuilds only if its agents or membership changed (fingerprint).
     for mid in missions.all_missions():
         try:
-            rebuild_graph(mid)
+            rebuild_graph(mid, force="full" in items, full="full" in items)
+            sweep_stale(mid)
         except Exception as e:
             log(f"mission {mid} rebuild failed: {e!r}")
             set_status(error=f"{missions.info(mid)['name']}: {e}")
@@ -782,7 +783,123 @@ def _split_departed(tasks: list[dict], member_aliases: set[str]) -> tuple[list[d
     return active, departed
 
 
-def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
+def _h(x) -> str:
+    return hashlib.sha1(json.dumps(x, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
+def _input_digests(records: list[dict], mid: str, info: dict, elsewhere: list[dict]) -> dict:
+    """A fingerprint per input item, so the next rebuild can tell the model exactly what changed."""
+    return {
+        "agents": {r["alias"]: _h([r.get("updated_at"), r.get("gone")]) for r in records},
+        "notes": {t: _h(v) for t, v in notes.load(mid).items() if v},
+        "tags": {t: _h(v) for t, v in tags.load(mid).items() if v},
+        "edits": {t: _h(v) for t, v in load_edits(mid).items()},
+        "statuses": {t: _h(v) for t, v in load_overrides(mid).items()},
+        "added": {t: _h(v) for t, v in load_added(mid).items()},
+        "answers": {q: _h([a.get("answer"), a.get("settled")]) for q, a in questions.load(mid).items()},
+        "trash": {t: "" for t in load_trash(mid)},
+        "dismissed_alerts": {a: "" for a in load_dismissed(mid)},
+        "other_missions": {"all": _h(elsewhere)},
+        "scope": {"scope": _h(info.get("scope", ""))},
+        "prompt": {"graph": _h([analyze.GRAPH_SYSTEM, analyze.PATCH_RULES, analyze.GRAPH_SCHEMA,
+                                analyze.GRAPH_PATCH_SCHEMA])},
+    }
+
+
+def _what_changed(old: dict, new: dict) -> dict:
+    """{kind: [keys added, changed or removed]} between two digest sets; empty kinds left out."""
+    out = {}
+    for kind, cur in new.items():
+        was = old.get(kind) or {}
+        keys = sorted(k for k in set(cur) | set(was) if cur.get(k) != was.get(k))
+        if keys:
+            out[kind] = keys
+    return out
+
+
+FULL_EVERY = 7 * 86400  # A full rewrite at least weekly anyway, against slow drift.
+
+
+def _apply_patch(prev_tasks: list[dict], prev: dict, patch: dict, reserved: list[str]) -> dict:
+    """The previous graph with the model's changes applied."""
+    def merge(old: list[dict], up: list[dict], rm: list[str]) -> list[dict]:
+        by = {x["id"]: x for x in old}
+        order = [x["id"] for x in old]
+        for i in rm or []:
+            by.pop(i, None)
+        for x in up or []:
+            if x.get("id") not in by:
+                order.append(x["id"])
+            by[x["id"]] = x
+        return [by[i] for i in dict.fromkeys(order) if i in by]
+    tasks = merge(prev_tasks, patch.get("tasks_upsert"), patch.get("tasks_remove"))
+    concerns = merge(prev.get("concerns", []), patch.get("concerns_upsert"), patch.get("concerns_remove"))
+    qs = merge(prev.get("questions", []) or [], patch.get("questions_upsert"), patch.get("questions_remove"))
+    ids = {t["id"] for t in tasks} | set(reserved)
+    for t in tasks:
+        t["depends_on"] = [x for x in t.get("depends_on", []) if x in ids and x != t["id"]]
+    for q in qs:
+        q["task_ids"] = [x for x in q.get("task_ids", []) if x in ids]
+    known = {c["id"] for c in concerns}
+    for cid in dict.fromkeys(t.get("concern_id") for t in tasks):
+        if cid and cid not in known:  # The model forgot to add it: a plain one, named by its id.
+            concerns.append({"id": cid, "name": cid, "description": "", "crosscutting": False})
+            known.add(cid)
+    used = {t.get("concern_id") for t in tasks}
+    return {"concerns": [c for c in concerns if c["id"] in used], "tasks": tasks, "questions": qs,
+            "alerts": patch.get("alerts", []), "closed_messages": patch.get("closed_messages", [])}
+
+
+def _next_id(prefix: str, ids) -> str:
+    nums = [int(x[1:]) for x in ids if str(x)[:1] == prefix and str(x)[1:].isdigit()]
+    return f"{prefix}{max(nums, default=0) + 1}"
+
+
+CHANGE_LOG_MAX = 2000  # Lines kept in each Mission's changes.jsonl.
+LOGGED_FIELDS = ("title", "status", "owners", "depends_on", "concern_id", "detail", "priority")
+
+
+def _log_changes(mid: str, before: list[dict], after: list[dict], mode: str, why: dict | None) -> dict:
+    """Append what a rebuild did to the board to missions/<id>/changes.jsonl; returns the entry."""
+    a, b = {t["id"]: t for t in before}, {t["id"]: t for t in after}
+    changed = {}
+    for i in set(a) & set(b):
+        fs = {}
+        for f in LOGGED_FIELDS:
+            if a[i].get(f) != b[i].get(f):
+                fs[f] = [a[i].get(f), b[i].get(f)] if f != "detail" else None
+        if fs:
+            changed[i] = fs
+    entry = {"at": time.time(), "mode": mode, "added": sorted(set(b) - set(a)), "removed": sorted(set(a) - set(b)),
+             "changed": changed, **({"why": why} if why else {})}
+    path = _md(mid) / "changes.jsonl"
+    try:
+        lines = path.read_text().splitlines()[-(CHANGE_LOG_MAX - 1):] if path.exists() else []
+        lines.append(json.dumps(entry))
+        path.write_text("\n".join(lines) + "\n")
+    except OSError:
+        pass
+    return entry
+
+
+def load_changes(mission: str | None = None, task_id: str | None = None, limit: int = 20) -> list[dict]:
+    path = _md(mission) / "changes.jsonl"
+    out = []
+    if path.exists():
+        for line in reversed(path.read_text().splitlines()):
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if task_id is None or task_id in e.get("changed", {}) or task_id in e.get("added", []) \
+                    or task_id in e.get("removed", []):
+                out.append(e)
+                if len(out) >= limit:
+                    break
+    return out
+
+
+def rebuild_graph(mission: str | None = None, force: bool = False, full: bool = False) -> None:
     mid = mission or missions.active()
     d = _md(mid)
     info = missions.info(mid)
@@ -847,14 +964,31 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
                    "at": time.strftime("%Y-%m-%d %H:%M", time.localtime(a["at"]))}
                   for qid, a in questions.load(mid).items()]
     started = time.time()
-    graph = update_graph(agents_in, previous, trashed, overrides, info.get("scope", ""), reserved,
-                         f"[{info['name']}] task graph from {len(records)} agents", added_in, edits_in,
-                         dismissed_in, notes_in, tags_in, answers_in,
-                         work_elsewhere(mid, {r["alias"] for r in records}),
-                         [{"id": m["id"], "from": m["from"], "to": m["to"], "task": m.get("task"), "text": m["text"],
-                           "left": time.strftime("%Y-%m-%d %H:%M", time.localtime(m["at"]))}
-                          for m in messages.pending(mid)])
-    graph.update(fingerprint=fp, updated_at=time.time())
+    elsewhere = work_elsewhere(mid, {r["alias"] for r in records})
+    digests = _input_digests(records, mid, info, elsewhere)
+    changed = _what_changed(prev.get("input_digests") or {}, digests)
+    # A patch (only what changed) unless there's nothing to patch, the rules or scope changed, or
+    # it's asked for or overdue. Patches are fast and don't reword the rest of the board.
+    use_full = (full or not prev or not prev.get("input_digests") or "prompt" in changed or "scope" in changed
+                or time.time() - (prev.get("full_at") or 0) > FULL_EVERY)
+    patch = None
+    if not use_full:
+        all_ids = [t["id"] for t in prev.get("tasks", [])] + list(load_trash(mid)) + list(load_added(mid)) + reserved
+        patch = {"changed": {k: v for k, v in changed.items() if k != "prompt"},
+                 "next_task_id": _next_id("T", all_ids),
+                 "next_question_id": _next_id("Q", [q["id"] for q in prev.get("questions", []) or []]
+                                              + list(questions.load(mid)))}
+    out = update_graph(agents_in, previous, trashed, overrides, info.get("scope", ""), reserved,
+                       f"[{info['name']}] task {'graph update' if patch else 'graph'} from {len(records)} agents",
+                       added_in, edits_in, dismissed_in, notes_in, tags_in, answers_in, elsewhere,
+                       [{"id": m["id"], "from": m["from"], "to": m["to"], "task": m.get("task"), "text": m["text"],
+                         "left": time.strftime("%Y-%m-%d %H:%M", time.localtime(m["at"]))}
+                        for m in messages.pending(mid)], patch)
+    graph = _apply_patch(active_prev, prev, out, reserved) if patch else out
+    graph.update(fingerprint=fp, updated_at=time.time(), input_digests=digests,
+                 full_at=prev.get("full_at") if patch else time.time(),
+                 swept_at=prev.get("swept_at"), stale_closed=prev.get("stale_closed") or {},
+                 stale_checks=prev.get("stale_checks") or {})
     with file_lock(d / "graph.lock"):
         # The model call takes a while; apply trash/restore done meanwhile.
         trash = load_trash(mid)
@@ -927,14 +1061,27 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
         _record_takeovers(mid, _take_over([t for t in kept if not t.get("departed")], records))
         # The human's status decisions win; the model flags conflicts as alerts instead.
         ov = load_overrides(mid)
+        # Closed by the staleness review: stays closed unless the model reopened it on new evidence
+        # in this patch, or someone set its status explicitly.
+        upserted = {t.get("id") for t in (out.get("tasks_upsert") or [])} if patch else set()
+        sc = graph.get("stale_closed") or {}
+        for t in kept:
+            e = sc.get(t["id"])
+            if e and t["id"] not in ov and t["id"] not in upserted:
+                t["status"], t["review"] = e["status"], e["reason"]
+            elif e:
+                sc.pop(t["id"], None)
         for t in kept:
             if t["id"] in ov:
                 t["status"] = ov[t["id"]]["status"]
         graph["tasks"] = kept
         save_trash(trash, mid)
         write_graph(gpath, graph)
+    entry = _log_changes(mid, prev.get("tasks", []), graph["tasks"], "patch" if patch else "full",
+                         patch["changed"] if patch else None)
 
-    log(f"[{mid}] graph: {len(graph['tasks'])} tasks ({len(departed)} departed), "
+    log(f"[{mid}] graph ({'patch' if patch else 'full'}): {len(entry['added'])} added, {len(entry['removed'])} removed, "
+        f"{len(entry['changed'])} changed; {len(graph['tasks'])} tasks ({len(departed)} departed), "
         f"{len(graph['concerns'])} concerns, {len(graph['questions'])} questions, {len(graph['alerts'])} alerts")
 
 
@@ -1122,3 +1269,94 @@ def branch_agent(src: str, alias: str, name: str, scope: str = "", extra: list[s
     log(f"branched {alias} from {src} to {new} ('{name}') with {len(out)} tasks, {len(moved_q)} questions")
     return new, [t["id"] for t in out]
 
+
+# ---------------------------------------------------------------- staleness review
+
+SWEEP_EVERY = 86400          # Once a day per Mission.
+STALE_DAYS = 3               # Unchanged this long before a task is suspect.
+RECHECK_DAYS = 3             # A task kept by a review isn't asked about again this soon (unless it changed).
+MAX_REVIEW = 40              # Tasks per review call.
+
+
+def stale_candidates(mid: str) -> list[dict]:
+    """Open tasks that look stale, each with why: unowned and untouched, owners all closed, or
+    owners finished, idle or waiting on the human while the task sat unchanged."""
+    g = read_json(_md(mid) / "graph.json", {})
+    times, ov, edits = load_task_times(mid), load_overrides(mid), load_edits(mid)
+    checks = g.get("stale_checks") or {}
+    recs = {r["alias"]: r for r in mission_records(mid)}
+    now = time.time()
+    out = []
+    for t in g.get("tasks", []):
+        if t.get("status") in ("done", "dropped") or t.get("departed") or t["id"] in ov or "status" in edits.get(t["id"], {}):
+            continue
+        tm = times.get(t["id"]) or {}
+        idle_days = (now - (tm.get("modified") or tm.get("added") or 0)) / 86400 if (tm.get("modified") or tm.get("added")) else 99
+        c = checks.get(t["id"])
+        if c and c.get("sig") == tm.get("sig") and now - c["at"] < RECHECK_DAYS * 86400:
+            continue
+        owners = [recs.get(o) for o in t.get("owners", [])]
+        why = None
+        if not t.get("owners"):
+            if idle_days >= STALE_DAYS:
+                why = f"no owner, unchanged for {idle_days:.0f} days"
+        elif all(r is None or r.get("gone") for r in owners):
+            why = "every owner's pane is closed"
+        elif idle_days >= 2:
+            phases = {(r.get("record") or {}).get("phase") for r in owners if r}
+            if phases <= {"done", "idle"}:
+                why = f"owners report {'/'.join(sorted(p for p in phases if p))}, task unchanged for {idle_days:.0f} days"
+            elif t["status"] == "in_progress" and phases <= {"waiting_on_user", "done", "idle"}:
+                why = f"in progress, but owners are waiting on the human; unchanged for {idle_days:.0f} days"
+        if why:
+            out.append({**{k: t.get(k) for k in ("id", "title", "status", "owners", "detail", "depends_on")}, "why_stale": why})
+    return out[:MAX_REVIEW]
+
+
+def sweep_stale(mid: str, force: bool = False) -> dict:
+    """Ask the model about stale-looking tasks; close the ones it finds done or dropped, with the reason.
+    Closures are kept in graph["stale_closed"] (rebuilds respect them); c on the board reopens."""
+    d = _md(mid)
+    g = read_json(d / "graph.json", {})
+    if not g or (not force and time.time() - (g.get("swept_at") or 0) < SWEEP_EVERY):
+        return {}
+    cands = stale_candidates(mid)
+    result = {"reviewed": [c["id"] for c in cands], "closed": {}}
+    if cands:
+        info = missions.info(mid)
+        aliases = {o for c in cands for o in c.get("owners") or []}
+        owners = [{"id": r["alias"], "herdr_status": "closed" if r.get("gone") else r.get("agent_status"),
+                   **{k: (r.get("record") or {}).get(k) for k in ("title", "summary", "phase", "work_items")}}
+                  for r in mission_records(mid) if r["alias"] in aliases]
+        ids = {c["id"] for c in cands}
+        others = [{"id": t["id"], "title": t["title"], "status": t["status"]} for t in g.get("tasks", []) if t["id"] not in ids]
+        ns = [{"task": tid, "text": n["text"]} for tid, nl in notes.load(mid).items() if tid in ids for n in nl]
+        res = analyze.review_stale(info.get("scope", ""), cands, owners, others, ns,
+                                   f"[{info['name']}] staleness review of {len(cands)} tasks")
+        verdicts = {v["id"]: v for v in res.get("decisions", []) if v.get("id") in ids}
+        with file_lock(d / "graph.lock"):
+            g = read_json(d / "graph.json", {})
+            times = load_task_times(mid)
+            sc, checks = g.setdefault("stale_closed", {}), g.setdefault("stale_checks", {})
+            before = [dict(t) for t in g.get("tasks", [])]
+            for t in g.get("tasks", []):
+                v = verdicts.get(t["id"])
+                if not v:
+                    continue
+                if v["verdict"] in ("done", "dropped") and t["id"] not in load_overrides(mid):
+                    t["status"], t["review"] = v["verdict"], v.get("reason", "")
+                    sc[t["id"]] = {"status": v["verdict"], "reason": v.get("reason", ""), "at": time.time()}
+                    result["closed"][t["id"]] = v["verdict"]
+                else:
+                    checks[t["id"]] = {"at": time.time(), "sig": (times.get(t["id"]) or {}).get("sig"),
+                                       "reason": v.get("reason", "")}
+            g["swept_at"] = time.time()
+            write_graph(d / "graph.json", g)
+        _log_changes(mid, before, g["tasks"], "review", {"reviewed": result["reviewed"]})
+        log(f"[{mid}] staleness review: {len(cands)} reviewed, closed {result['closed'] or 'none'}")
+    else:
+        with file_lock(d / "graph.lock"):
+            g = read_json(d / "graph.json", {})
+            g["swept_at"] = time.time()
+            write_graph(d / "graph.json", g)
+    return result

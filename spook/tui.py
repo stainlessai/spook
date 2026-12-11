@@ -24,7 +24,7 @@ from .popout import Copying, DetailModal
 from .paths import session_name, read_json, state_dir, write_json
 from .worker import (
     delete_forever, dismiss_alert, live_agents, load_added, load_dismissed, load_edits, load_overrides,
-    agent_sessions, branch_agent, branch_plan, load_takeovers, load_task_times, restore_alert, load_trash, mission_records, restore_task, summary_problems,
+    agent_sessions, branch_agent, branch_plan, enqueue, load_changes, load_takeovers, load_task_times, restore_alert, load_trash, mission_records, restore_task, summary_problems,
     parse_priority, toggle_done, trash_task, update_task,
 )
 
@@ -82,6 +82,18 @@ class TaskTree(Tree):
     def action_cursor_next_sibling(self) -> None:
         if not self.app.move_group(1):
             super().action_cursor_next_sibling()
+
+
+UNATTENDED_DAYS = 3
+
+
+def _short(v) -> str:
+    if v is None or v == []:
+        return "–"
+    if isinstance(v, list):
+        v = ", ".join(map(str, v))
+    v = str(v)
+    return v if len(v) <= 40 else v[:39] + "…"
 
 
 def _task_num(tid: str) -> tuple:
@@ -913,6 +925,8 @@ class Board(Copying, App):
         ]),
         ("Tasks", [
             ("↑ ↓ / enter", "Move / fold", "Move through concerns, tasks and alerts; enter folds a group."),
+            ("Unattended", "Group", "Open tasks nobody is on (no owner, or every owner's pane closed) and "
+             "unchanged for 3 days sit in a collapsed 'Unattended' group at the bottom. a starts an agent on one."),
             ("s", "Sort", "Cycle how tasks are grouped: by concern; by status (blocked, unowned, "
              "in progress, waiting on dependencies, open, done, dropped); by priority (P0, P1, ..., then "
              "none); or as a dependency tree, "
@@ -1444,7 +1458,8 @@ class Board(Copying, App):
 
         concerns = {c["id"]: c for c in g.get("concerns", [])}
         departed = [t for t in tasks if t.get("departed")]
-        tasks = [t for t in tasks if not t.get("departed")]
+        unattended = [t for t in tasks if not t.get("departed") and self._unattended(t)]
+        tasks = [t for t in tasks if not t.get("departed") and not self._unattended(t)]
         self._concern_names = {k: c["name"] for k, c in concerns.items()}
         if self.sort_mode == "status":
             self._render_by_status(tree, tasks, by_id)
@@ -1461,6 +1476,13 @@ class Board(Copying, App):
         else:
             self._render_by_concern(tree, tasks, by_id, concerns)
 
+        if unattended:
+            node = tree.root.add(Text(f"Unattended ({len(unattended)})", style="grey62 italic"),
+                                 data=("concern", "_unattended"), expand=False)
+            for t in sorted(unattended, key=lambda t: _task_num(t["id"])):
+                lbl = self._task_label(t, by_id)
+                lbl.stylize("grey62")
+                node.add_leaf(lbl, data=("task", t["id"]))
         if departed:
             node = tree.root.add(Text("Agents removed from this Mission", style="grey50 italic"),
                                  data=("concern", "_departed"), expand=True)
@@ -1474,7 +1496,7 @@ class Board(Copying, App):
         elif not tasks and self.search.strip():
             tree.root.add_leaf(Text(f"No tasks match \"{self.search.strip()}\". / to change it, esc there to clear.",
                                     style="italic"))
-        elif not tasks and not alerts and not departed:
+        elif not tasks and not alerts and not departed and not unattended:
             tree.root.add_leaf(Text("Nothing yet. Add agents with w; analysis runs when they finish a turn.", style="italic"))
         if not self.search.strip():  # While searching, every group with a match stays open.
             self._apply_open_state(tree.root)
@@ -1556,7 +1578,7 @@ class Board(Copying, App):
         tree = self.query_one(Tree)
         node = tree.cursor_node
         if self.sort_mode != "concern" or not node or not node.data or node.data[0] != "concern" \
-                or node.data[1] in ("_", "_departed"):
+                or node.data[1] in ("_", "_departed", "_unattended"):
             return False
         cid = node.data[1]
         concerns = {c["id"]: c for c in self.graph.get("concerns", [])}
@@ -1828,6 +1850,16 @@ class Board(Copying, App):
         if table.row_count:
             table.move_cursor(row=min(keep, table.row_count - 1))
 
+    def _unattended(self, t: dict) -> bool:
+        """Open, nobody on it (no owner, or every owner's pane closed), unchanged for days."""
+        if t.get("status") in ("done", "dropped"):
+            return False
+        if any(o in self.records and not self.records[o].get("gone") for o in t.get("owners", [])):
+            return False
+        tm = getattr(self, "task_times", {}).get(t["id"]) or {}
+        when = tm.get("modified") or tm.get("added")
+        return not when or time.time() - when >= UNATTENDED_DAYS * 86400
+
     def _render_questions(self, tree, shown_tasks: list[dict]) -> None:
         """Questions agents asked you (blocking first), and your decisions, collapsed."""
         qs = self._questions()
@@ -1990,6 +2022,11 @@ class Board(Copying, App):
             ts = [t for t in g.get("tasks", []) if self._status_group(t, by_id) == key]
             md.update(f"## {name}\n\n" + "\n".join(
                 f"- {self._icon(t, by_id)[0]} **{t['id']}**: {t['title']}" for t in sorted(ts, key=lambda t: _task_num(t["id"]))))
+        elif kind == "concern" and key == "_unattended":
+            md.update("## Unattended\n\nOpen tasks nobody is on: no owner, or every owner's pane closed, and "
+                      f"no change for {UNATTENDED_DAYS} days or more. They're still real work (spook's daily staleness "
+                      "review closes only what's shown to be done or abandoned). a starts an agent on one; any "
+                      "update to a task moves it back to the board.")
         elif kind == "concern":
             c = next((c for c in g.get("concerns", []) if c["id"] == key), None)
             if c:
@@ -2060,8 +2097,19 @@ class Board(Copying, App):
         if added:
             out += ["", f"_Added by {self._owner_label(added['added_by']) if added['added_by'] != 'the human' else 'you'} "
                         f"{_ago(added['at'])} with `spook task add`; the model keeps it._"]
+        if t.get("review") and t.get("status") in ("done", "dropped") and not ov:
+            out += ["", f"_Closed as {t['status']} by spook's staleness review: {t['review']} (c reopens)_"]
         if t.get("evidence"):
             out += ["", "### Evidence", t["evidence"]]
+        hist = load_changes(task_id=t["id"], limit=6)
+        if hist:
+            out += ["", "### Recent changes"]
+            for e in hist:
+                what = ("added" if t["id"] in e.get("added", []) else "removed" if t["id"] in e.get("removed", [])
+                        else ", ".join(f if v is None else f"{f}: {_short(v[0])} → {_short(v[1])}"
+                                       for f, v in e["changed"][t["id"]].items()))
+                by = {"patch": "update", "full": "full rebuild", "review": "staleness review"}.get(e.get("mode"), "")
+                out.append(f"- {time.strftime('%m-%d %H:%M', time.localtime(e['at']))} ({by}): {what}")
         if t.get("owners"):
             out += ["", "_g: jump to owner agent_"]
         return "\n".join(out)
@@ -2240,11 +2288,13 @@ class Board(Copying, App):
 
     def action_sync(self) -> None:
         def go() -> None:
+            enqueue("full")  # A full rewrite of every board, not just the changes.
             _trigger_sync()
             self.notify("Re-analysis started")
         n = len(self.records)
         self._confirm(f"Re-analyze now?\n\nSpook re-reads every agent on every Mission and rebuilds the "
-                      f"task graphs. Agents with nothing new cost nothing; each graph rebuild is a model "
+                      f"task graphs from scratch (normally only what changed is updated). Agents with nothing new cost "
+                      f"nothing; each graph rebuild is a model "
                       f"call (this Mission has {n} agent{'s' * (n != 1)}).", "Re-analyze", go)
 
     # ---------------------------------------------------------------- Missions tab
