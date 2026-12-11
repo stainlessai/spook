@@ -13,7 +13,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from . import activity, herdr, llm, missions, notes, questions, tags
+from . import activity, herdr, llm, messages, missions, notes, questions, tags
 from . import analyze
 from .analyze import update_agent_record, update_graph
 from .paths import file_lock, load_config, log, read_json, state_dir, write_json
@@ -850,7 +850,10 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
     graph = update_graph(agents_in, previous, trashed, overrides, info.get("scope", ""), reserved,
                          f"[{info['name']}] task graph from {len(records)} agents", added_in, edits_in,
                          dismissed_in, notes_in, tags_in, answers_in,
-                         work_elsewhere(mid, {r["alias"] for r in records}))
+                         work_elsewhere(mid, {r["alias"] for r in records}),
+                         [{"id": m["id"], "from": m["from"], "to": m["to"], "task": m.get("task"), "text": m["text"],
+                           "left": time.strftime("%Y-%m-%d %H:%M", time.localtime(m["at"]))}
+                          for m in messages.pending(mid)])
     graph.update(fingerprint=fp, updated_at=time.time())
     with file_lock(d / "graph.lock"):
         # The model call takes a while; apply trash/restore done meanwhile.
@@ -917,6 +920,9 @@ def rebuild_graph(mission: str | None = None, force: bool = False) -> None:
         graph["questions"] = _merge_questions(graph.get("questions") or [], prev.get("questions") or [],
                                               questions.load(mid))
         _drop_orphan_questions(graph, set(trash))
+        closed = messages.close({c["id"]: c.get("reason", "") for c in graph.pop("closed_messages", None) or []}, mid)
+        if closed:
+            log(f"[{info['name']}] closed {len(closed)} unactionable message(s): {', '.join(closed)}")
         # Closed agents own nothing: their tasks go to the workspace's original agent.
         _record_takeovers(mid, _take_over([t for t in kept if not t.get("departed")], records))
         # The human's status decisions win; the model flags conflicts as alerts instead.
@@ -1100,7 +1106,7 @@ def branch_agent(src: str, alias: str, name: str, scope: str = "", extra: list[s
     # Messages waiting for the agent go where it goes.
     with file_lock(sd / "messages.lock"):
         msgs = read_json(sd / "messages.json", [])
-        mine = [m for m in msgs if m.get("to") == alias and not m.get("delivered_at")]
+        mine = [m for m in msgs if m.get("to") == alias and messages.waiting(m)]
         if mine:
             write_json(nd / "messages.json", mine)
             write_json(sd / "messages.json", [m for m in msgs if m not in mine])

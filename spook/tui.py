@@ -961,6 +961,9 @@ class Board(Copying, App):
              "input box, after a confirm dialog showing the prompt. Not sent: review it there and press Enter. "
              "Only when the agent is idle. On a delivered message (✓), types it in again."),
             ("t", "Discard", "Drop the selected message without delivering it (or clear a delivered one)."),
+            ("–", "Closed", "Spook's analysis closes waiting messages with nothing to act on (acknowledgements, "
+             "thanks, news already on the board), with the reason. They're greyed with the history; g delivers "
+             "one anyway."),
         ]),
         ("Agents", [
             ("g", "Jump to agent", "Jump to the selected agent's pane. A dialog shows the prompt it would type, "
@@ -1231,7 +1234,7 @@ class Board(Copying, App):
             self.answers = questions.load()
             self.task_tags = tags.load()
             self.all_msgs = messages.load()
-            self.inbox = [m for m in self.all_msgs if not m.get("delivered_at")]
+            self.inbox = [m for m in self.all_msgs if messages.waiting(m)]
             self.task_notes = notes.load()
             self.trash = load_trash()
             self._render_tree()
@@ -2503,11 +2506,15 @@ class Board(Copying, App):
         keep = table.cursor_row
         table.clear()
         # Waiting ones first (oldest first), then the delivered history (newest first).
-        waiting = [m for m in self.all_msgs if not m.get("delivered_at")]
-        done = sorted((m for m in self.all_msgs if m.get("delivered_at")), key=lambda m: -m["delivered_at"])[:50]
+        # Closed ones (unactionable, per the analysis) sit with the history, greyed.
+        waiting = [m for m in self.all_msgs if messages.waiting(m)]
+        done = sorted((m for m in self.all_msgs if not messages.waiting(m)),
+                      key=lambda m: -(m.get("delivered_at") or m.get("closed_at") or 0))[:50]
         for m in waiting + done:
-            dim = "grey50" if m.get("delivered_at") else ""
-            table.add_row(Text("✓" if m.get("delivered_at") else "✉", style="green3" if dim else "bold sky_blue1"),
+            dim = "" if messages.waiting(m) else "grey50"
+            icon, color = ("✓", "green3") if m.get("delivered_at") else (("–", "grey50") if m.get("closed_at")
+                                                                       else ("✉", "bold sky_blue1"))
+            table.add_row(Text(icon, style=color),
                           Text(m["from"], style=dim), Text(m["to"], style=dim), Text(m.get("task") or "", style=dim),
                           Text(_ago(m["at"]), style=dim), Text(m["text"][:80], style=dim), key=m["id"])
         tab = self.query_one(TabbedContent).get_tab("tab_messages")
@@ -2537,6 +2544,9 @@ class Board(Copying, App):
             (f" about {m['task']}" if m.get("task") else "")
         if m.get("delivered_at"):
             foot = f"_Delivered {_ago(m['delivered_at'])} (typed into {m['to']}). t: remove from the list_"
+        elif m.get("closed_at"):
+            foot = (f"_Closed by spook's analysis {_ago(m['closed_at'])}: {m.get('closed_reason') or 'nothing to act on'}. "
+                    f"g: deliver it anyway · t: remove from the list_")
         else:
             foot = f"_Not delivered yet. g: type it into {m['to']}'s input, with anything else waiting for it (not sent) · t: discard_"
         md.update("\n".join([
@@ -2556,9 +2566,9 @@ class Board(Copying, App):
             if m:
                 def drop() -> None:
                     messages.discard(m["id"])
-                    self.notify("Message discarded" if not m.get("delivered_at") else "Message removed")
+                    self.notify("Message removed" if not messages.waiting(m) else "Message discarded")
                     self.poll()
-                if m.get("delivered_at"):
+                if not messages.waiting(m):
                     self._confirm(f"Remove this delivered message from the list?\n\n{m['from']} → {m['to']}: "
                                   f"{m['text'][:200]}", "Remove", drop)
                 else:
@@ -2688,7 +2698,8 @@ class Board(Copying, App):
             m = self._msg_cursor()
             if not m:
                 return
-            resend = [m] if m.get("delivered_at") else []  # g on a delivered message types it again.
+            # g on a delivered or closed message types it (again).
+            resend = [m] if not messages.waiting(m) else []
             alias = m["to"]
             on_agents = True  # Deliver what's waiting for that agent; no task prompt.
         elif (self._current_key() or ("",))[0] in ("question", "decision"):

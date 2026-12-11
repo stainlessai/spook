@@ -121,6 +121,18 @@ GRAPH_SCHEMA = {
                 "required": ["id", "text", "asked_by", "task_ids", "blocking", "status", "answer"],
             },
         },
+        "closed_messages": {
+            "type": "array",
+            "description": "Waiting messages not worth delivering (acknowledgements, thanks, stale news); empty if none",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "The message id"},
+                    "reason": {"type": "string", "description": "Why, in a few words"},
+                },
+                "required": ["id", "reason"],
+            },
+        },
         "alerts": {
             "type": "array",
             "description": "Few and important: only what the human must act on soon that the tasks don't already show. Usually empty or a handful.",
@@ -137,7 +149,7 @@ GRAPH_SCHEMA = {
             },
         },
     },
-    "required": ["concerns", "tasks", "questions", "alerts"],
+    "required": ["concerns", "tasks", "questions", "alerts", "closed_messages"],
 }
 
 AGENT_SYSTEM = """You maintain a running status record for ONE coding-agent conversation, \
@@ -266,6 +278,12 @@ every task it touches. Questions are not alerts; never raise an alert for an ope
 output each of those questions as answered with that answer (same id), and apply the decision to \
 the tasks it concerns. One marked `settled` was closed by the human without an answer: output it \
 as answered with an empty answer.
+- "Messages waiting for delivery" are notes agents left each other with `spook tell`; the human \
+delivers each by hand. In `closed_messages`, list the ones not worth delivering, each with a short \
+reason: nothing for the recipient to act on or learn (acknowledgements, thanks, "got it", \
+"will do"), news the recipient already has or that's already on the board, or overtaken by events \
+(the work is done, the question was answered). Keep a message that asks for something, hands over \
+information the recipient needs, or that you're unsure about. Don't change tasks because of a message.
 - Give each alert a stable id (L1, L2, ...): reuse the previous alert's id when it's about the same \
 issue, and use a new id only for a new issue. "Alerts dismissed by the human" were read and set \
 aside: don't output them or raise the same issue again under another id, unless something materially \
@@ -325,7 +343,7 @@ def update_graph(agent_records: list[dict], previous: dict | None, trashed: list
                  added: list[dict] | None = None, edits: list[dict] | None = None,
                  dismissed: list[dict] | None = None, notes: list[dict] | None = None,
                  tags: dict[str, list[str]] | None = None, answers: list[dict] | None = None,
-                 elsewhere: list[dict] | None = None) -> dict:
+                 elsewhere: list[dict] | None = None, waiting_msgs: list[dict] | None = None) -> dict:
     prompt = "\n\n".join([
         "# Mission scope",
         scope.strip() or "(none: include all of the agents' work)",
@@ -349,6 +367,8 @@ def update_graph(agent_records: list[dict], previous: dict | None, trashed: list
         json.dumps(tags, indent=2) if tags else "(none)",
         "# Answers from the human on the board (decisions; keep these questions answered)",
         json.dumps(answers, indent=2) if answers else "(none)",
+        "# Messages waiting for delivery (close the unactionable ones in closed_messages)",
+        json.dumps(waiting_msgs, indent=2) if waiting_msgs else "(none)",
         "# Work tracked on the agents' other Missions (belongs there; see the rules)",
         json.dumps(elsewhere, indent=2) if elsewhere else "(none)",
         "# Reserved task ids (in use elsewhere on this Mission; never output or reuse)",

@@ -2,9 +2,12 @@
 
 An agent queues a message with `spook tell A4 "..."`. Spook never sends it on its own:
 the board shows it, and `g` on the recipient types it into its input box (not sent).
-Messages are never given to spook's analysis models.
+The task-graph analysis sees the waiting ones and closes those with nothing to act on
+(acknowledgements, thanks, news already on the board); closed ones stay listed and can
+still be delivered.
 
-missions/<id>/messages.json: [{"id", "from", "to", "task", "text", "at", "delivered_at"}]
+missions/<id>/messages.json: [{"id", "from", "to", "task", "text", "at", "delivered_at",
+                               "closed_at", "closed_reason"}]
 """
 
 from __future__ import annotations
@@ -26,8 +29,29 @@ def load(mission: str | None = None) -> list[dict]:
     return read_json(_path(mission), [])
 
 
+def waiting(m: dict) -> bool:
+    """Not delivered and not closed as unactionable."""
+    return not m.get("delivered_at") and not m.get("closed_at")
+
+
 def pending(mission: str | None = None, to: str | None = None) -> list[dict]:
-    return [m for m in load(mission) if not m.get("delivered_at") and (to is None or m["to"] == to)]
+    return [m for m in load(mission) if waiting(m) and (to is None or m["to"] == to)]
+
+
+def close(reasons: dict[str, str], mission: str | None = None) -> list[str]:
+    """Close waiting messages the analysis found unactionable: {id: reason}. Returns the ids closed."""
+    if not reasons:
+        return []
+    done = []
+    with file_lock(missions.mission_dir(mission) / "messages.lock"):
+        msgs = load(mission)
+        for m in msgs:
+            if m["id"] in reasons and waiting(m):
+                m["closed_at"], m["closed_reason"] = time.time(), reasons[m["id"]]
+                done.append(m["id"])
+        if done:
+            write_json(_path(mission), msgs)
+    return done
 
 
 def add(mission: str, sender: str, to: str, text: str, task: str | None = None) -> dict:

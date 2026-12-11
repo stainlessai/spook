@@ -546,8 +546,12 @@ waiting), with ✉ counts on the recipient in the Agents tab and on the task.
 Press `g` on the message, or on the recipient, and spook types it into that
 agent's input box along with anything else it hasn't seen. It's typed, not
 sent: you read it and press Enter. Delivered messages stay in the tab, marked
-✓; `g` on one types it in again. `t` on a message discards it. Messages are one line each and are never
-given to spook's models.
+✓; `g` on one types it in again. `t` on a message discards it. Messages are one line each.
+
+Spook's task-graph analysis reads the waiting messages and closes the ones
+with nothing to act on: acknowledgements, thanks, progress FYIs, news already on
+the board. Closed messages stay in the tab, greyed and marked –, with the
+reason; `g` on one delivers it anyway.
 
 ### Chat
 
@@ -708,8 +712,8 @@ starts comes later.
   are one call each (two when it reads an agent's conversation). The Activity tab shows API-rate cost per call. With
   your claude.ai login, the calls count against your plan rather than being
   billed.
-- Conversations of agents on a Mission are sent to the providers you
-  configure: by default Claude, the same service that produced them. With a
+- Conversations of agents on a Mission, and the messages they leave each
+  other, are sent to the providers you configure: by default Claude, the same service that produced them. With a
   local provider such as Ollama they never leave your machine. Agents on no
   Mission are never read.
 
